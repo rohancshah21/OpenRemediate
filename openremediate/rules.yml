@@ -1,0 +1,10 @@
+rules:
+  - id: sqlite-formatted-query
+    languages: [python]
+    severity: WARNING
+    message: Pass values separately from SQL text using SQLite placeholders.
+    patterns:
+      - pattern-inside: |
+          $CURSOR = $CONNECTION.cursor()
+          ...
+      - pattern: $CURSOR.execute(f"...")
