@@ -17,7 +17,50 @@ openremediate scan examples
 
 The example reports one candidate in `formatted_query.py`. The parameterized query in `bound_query.py` produces no finding. To try the rule on your own code, pass the path to a local directory you’re authorized to scan.
 
-The CLI writes JSON containing the scanner version, rule ID, source location, severity, and remediation guidance. A completed scan exits with status `0`, including when it finds candidates. A failed scan exits with status `2`.
+## Scan report
+
+Here is an example from a Git checkout with local changes.
+
+```json
+{
+  "schema_version": 2,
+  "provenance": {
+    "commit_sha": "eee391ffcf1e33daa6ce94f0559a24d0c4794620",
+    "working_tree": "dirty",
+    "scanner_version": "1.187.0",
+    "ruleset_sha256": "e3cf68f2e3fc717a72a1098723e9fa4a3cf34ecdeb27156973c78dd152132926"
+  },
+  "findings": [
+    {
+      "fingerprint": "d2858058eeeb93b8106e41ca170cd9f4a4b2befdeb742b56296c6ee6bf156cae",
+      "rule_id": "sqlite-formatted-query",
+      "path": "formatted_query.py",
+      "start": {
+        "line": 3,
+        "col": 12,
+        "offset": 77
+      },
+      "end": {
+        "line": 3,
+        "col": 73,
+        "offset": 138
+      },
+      "severity": "WARNING",
+      "message": "Pass values separately from SQL text using SQLite placeholders."
+    }
+  ]
+}
+```
+
+- `schema_version` identifies the JSON report format.
+- `commit_sha` is the full Git commit at HEAD when the scan starts. It is `null` in a repository with no commits and in a directory outside a Git worktree.
+- `working_tree` describes the entire Git checkout, even when scanning a subdirectory. It is `dirty` when Git reports staged, unstaged, or non-ignored untracked changes, `clean` when Git reports none, and `not_git` outside a Git worktree. A repository with no commits can be clean or dirty.
+- `scanner_version` is the Semgrep version that produced the results. `ruleset_sha256` is the SHA-256 digest of the bundled rule file used for the scan.
+- Each finding's `fingerprint` hashes its rule ID, scan-relative path, and start and end coordinates. Moving a finding or changing its source range can change the fingerprint.
+
+The CLI scans the files on disk. In a dirty checkout, the commit SHA gives the base revision, while the results can reflect local edits. Git and Semgrep must be available on your PATH.
+
+A completed scan exits with status `0` and prints a JSON report. A scan with no findings has an empty `findings` list. A failed scan exits with status `2` and prints a diagnostic to stderr.
 
 ## Intended workflow
 
