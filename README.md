@@ -62,6 +62,16 @@ The CLI scans the files on disk. In a dirty checkout, the commit SHA gives the b
 
 A completed scan exits with status `0` and prints a JSON report. A scan with no findings has an empty `findings` list. A failed scan exits with status `2` and prints a diagnostic to stderr.
 
+## Verify the scanner
+
+From the root of a fresh checkout on macOS or Linux, with Python 3.11+ and Git available:
+
+```sh
+python3 tests/verify_scanner.py
+```
+
+The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure.
+
 ## Intended workflow
 
 1. **Scan a specific revision.** Run a pinned ruleset and produce a reproducible report with source locations and scanner metadata.
