@@ -70,7 +70,27 @@ From the root of a fresh checkout on macOS or Linux, with Python 3.11+ and Git a
 python3 tests/verify_scanner.py
 ```
 
-The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure.
+The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure. It also checks context intake from a scan finding and a manually reported JavaScript issue.
+
+## Read source context for a finding
+
+Use `context` to turn a scan result or a contributor report into the same JSON record. For a scan result, pass the same checkout directory or subdirectory originally passed to `scan`. Set `FINGERPRINT` to the finding’s fingerprint from the report.
+
+```sh
+openremediate scan examples > /tmp/openremediate-scan.json
+openremediate context examples --report /tmp/openremediate-scan.json --fingerprint "$FINGERPRINT"
+```
+
+For a contributor report, pass a repository-relative path and an inclusive, 1-based line range. This works with any committed text file, including languages outside the bundled ruleset.
+
+```sh
+openremediate context . --file examples/formatted_query.py \
+  --start-line 3 --end-line 3 --description "Use bound parameters for the name."
+```
+
+Scan findings resolve against the report's recorded commit. Manual findings resolve against the checkout's HEAD. Scan a clean checkout when gathering context for a report so its source locations match the committed file. Uncommitted edits are absent from excerpts.
+
+The record includes a schema version, commit SHA, normalized finding, and numbered source lines. Excerpts include up to three lines of surrounding context, at most 40 lines total and 300 characters per line, with truncation flags. Unavailable revisions, missing files, and paths outside the checkout produce diagnostics on stderr and exit status `2`.
 
 ## Intended workflow
 
