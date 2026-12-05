@@ -7,6 +7,7 @@ from importlib.resources import as_file, files
 from pathlib import Path, PurePosixPath
 
 from .context import add_context_arguments, build_context
+from .proposal import add_proposal_arguments, propose
 from .repository import git_provenance
 
 
@@ -72,14 +73,19 @@ def main():
     scan_parser.add_argument("path", type=Path)
     context_parser = commands.add_parser("context", help="Read committed source for a finding")
     add_context_arguments(context_parser)
+    proposal_parser = commands.add_parser("propose", help="Generate a patch proposal from saved context")
+    add_proposal_arguments(proposal_parser)
     args = parser.parse_args()
-    command_parser = {"scan": scan_parser, "context": context_parser}[args.command]
-    target = args.path.resolve()
-    if not target.is_dir():
-        command_parser.error(f"expected an existing local directory: {target}")
 
     try:
-        report = scan(target) if args.command == "scan" else build_context(target, args)
+        if args.command == "propose":
+            report = propose(args)
+        else:
+            target = args.path.resolve()
+            command_parser = {"scan": scan_parser, "context": context_parser}[args.command]
+            if not target.is_dir():
+                command_parser.error(f"expected an existing local directory: {target}")
+            report = scan(target) if args.command == "scan" else build_context(target, args)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f"{args.command.capitalize()} failed: {error}", file=sys.stderr)
         return 2

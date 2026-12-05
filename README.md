@@ -92,6 +92,32 @@ Scan findings resolve against the report's recorded commit. Manual findings reso
 
 The record includes a schema version, commit SHA, normalized finding, and numbered source lines. Excerpts include up to three lines of surrounding context, at most 40 lines total and 300 characters per line, with truncation flags. Unavailable revisions, missing files, and paths outside the checkout produce diagnostics on stderr and exit status `2`.
 
+## Propose a patch for review
+
+`propose` sends the finding description, file path, line range, and bounded excerpt to Ollama on `127.0.0.1:11434`. Install [Ollama](https://ollama.com/download) and start it, then pull a local model. Qwen is the model used in this example. You can select another installed model with `--model`. No API key is required. The `scan` and `context` commands run without Ollama.
+
+```sh
+ollama pull qwen2.5-coder:7b
+```
+
+This example runs against a temporary JavaScript checkout using the bundled fixture. Run it from the OpenRemediate repository root with the CLI installed.
+
+```sh
+fixture=$(mktemp -d)
+cp tests/fixtures/greeting.js "$fixture/"
+git -C "$fixture" init -q
+git -C "$fixture" add greeting.js
+git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "Add greeting fixture"
+openremediate context "$fixture" --file greeting.js --start-line 1 --end-line 1 \
+  --description "Change the default greeting to Welcome!" > "$fixture/context.json"
+openremediate propose "$fixture/context.json" --provider ollama --model qwen2.5-coder:7b > "$fixture/proposal.json"
+python -m json.tool "$fixture/proposal.json"
+```
+
+The versioned JSON records the base commit, path, provider, model, rationale, and either a unified diff or a manual-review reason. A diff can edit one existing file and must match complete lines in the supplied excerpt. Invalid responses exit `2` and write a diagnostic to stderr. The command leaves the checkout untouched. Save the JSON to review the proposal before applying anything.
+
+Run the credential-free proposal check with `python3 -m unittest discover -s tests -p test_proposal.py`.
+
 ## Intended workflow
 
 1. **Scan a specific revision.** Run a pinned ruleset and produce a reproducible report with source locations and scanner metadata.
