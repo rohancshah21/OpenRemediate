@@ -51,7 +51,8 @@ def report_finding(args):
     report = json.loads(raw)
     if report["schema_version"] != 2:
         raise ValueError("Expected a scan report with schema_version 2.")
-    revision = report["provenance"]["commit_sha"]
+    provenance = report["provenance"]
+    revision = provenance["commit_sha"]
     if revision is None:
         raise ValueError("Scan report has no recorded Git commit SHA.")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
@@ -60,7 +61,7 @@ def report_finding(args):
     if len(matches) != 1:
         raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
     finding = matches[0]
-    return revision, {
+    return provenance, {
         "origin": "scanner",
         "fingerprint": fingerprint,
         "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
@@ -114,9 +115,22 @@ def build_context(target, args):
     root = Path(root_result.stdout.rstrip("\n")).resolve()
     scan_prefix = target.relative_to(root)
 
+    scan_finding = None
     if args.report is not None:
-        revision, finding = report_finding(args)
+        provenance, finding = report_finding(args)
+        revision = provenance["commit_sha"]
         path = (scan_prefix / finding["path"]).as_posix()
+        scan_finding = {
+            "rule_id": finding["rule_id"],
+            "path": path,
+            "fingerprint": finding["fingerprint"],
+            "scan_root": scan_prefix.as_posix(),
+            "provenance": {
+                key: provenance[key]
+                for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256")
+                if key in provenance
+            },
+        }
     else:
         revision, finding = "HEAD", manual_finding(args)
         path = finding["path"].as_posix()
@@ -145,6 +159,7 @@ def build_context(target, args):
         "schema_version": 1,
         "revision": revision,
         "finding": {**finding, "path": path},
+        "scan_finding": scan_finding,
         "excerpts": excerpt,
         "excerpt_truncated": last < min(len(lines), end + PADDING),
     }

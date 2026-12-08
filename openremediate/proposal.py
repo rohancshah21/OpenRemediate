@@ -83,7 +83,7 @@ def load_context(path):
         "end_line": end,
         "description": description,
         "excerpts": lines,
-    }
+    }, finding.get("origin"), record.get("scan_finding")
 
 
 def request_ollama(model, context):
@@ -167,7 +167,7 @@ def validate_diff(diff, path, excerpts=None):
 
 
 def propose(args):
-    revision, path, context = load_context(args.context)
+    revision, path, context, origin, scan_finding = load_context(args.context)
     model = bounded_text(args.model, "Model", 128)
     result = request_ollama(model, context)
     if not isinstance(result, dict) or result.keys() != RESPONSE_PROPERTIES.keys():
@@ -183,6 +183,8 @@ def propose(args):
     return {
         "schema_version": 1,
         "base_commit": revision,
+        "finding_origin": origin,
+        "scan_finding": scan_finding,
         "path": path,
         "provider": args.provider,
         "model": model,

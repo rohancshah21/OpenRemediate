@@ -79,6 +79,25 @@ class ProposalTest(unittest.TestCase):
         self.assertIsNone(result["manual_review"])
         self.assertEqual(self.source.read_bytes(), FIXTURE.read_bytes())
 
+    def test_scanner_metadata_is_saved_in_proposal(self):
+        metadata = {
+            "rule_id": "example-rule", "path": "greeting.js", "fingerprint": "a" * 64,
+            "scan_root": ".", "provenance": {
+                "commit_sha": self.record["revision"], "working_tree": "clean",
+                "scanner_version": "1.187.0", "ruleset_sha256": "b" * 64,
+            },
+        }
+        self.record["finding"]["origin"] = "scanner"
+        self.record["scan_finding"] = metadata
+        self.context.write_text(json.dumps(self.record))
+        code, output, error = self.propose(json.dumps({
+            "rationale": "Update the greeting.", "diff": DIFF, "manual_review": None,
+        }))
+        self.assertEqual(code, 0, error)
+        proposal = json.loads(output)
+        self.assertEqual(proposal["finding_origin"], "scanner")
+        self.assertEqual(proposal["scan_finding"], metadata)
+
     def test_manual_review(self):
         code, output, error = self.propose(json.dumps({
             "rationale": "More context is needed.", "diff": None, "manual_review": "Confirm the expected greeting.",

@@ -75,6 +75,59 @@ def verify_context(cli, checkout, temp, env, scan_report):
         assert failed.returncode == 2 and not failed.stdout and diagnostic in failed.stderr, failed
 
 
+def verify_rescan(cli, checkout, temp, env, scan_report):
+    report_path = temp / "rescan-input.json"
+    report_path.write_text(json.dumps(scan_report))
+    fingerprint = scan_report["findings"][0]["fingerprint"]
+    context = read_report(subprocess.run(
+        [str(cli), "context", str(checkout / "examples"), "--report", str(report_path),
+         "--fingerprint", fingerprint],
+        capture_output=True, text=True, env=env, timeout=120,
+    ))
+    metadata = context["scan_finding"]
+    assert metadata["path"] == "examples/formatted_query.py" and metadata["scan_root"] == "examples"
+    assert metadata["provenance"] == scan_report["provenance"]
+
+    original = context["excerpts"][2]["text"]
+    fixed = """    return cursor.execute("SELECT id FROM items WHERE name = ?", (name,)).fetchone()"""
+    proposal_path = temp / "sqlite-proposal.json"
+    header = "--- a/examples/formatted_query.py\n+++ b/examples/formatted_query.py\n"
+
+    def validate(diff, environment):
+        proposal_path.write_text(json.dumps({
+            "schema_version": 1, "base_commit": context["revision"], "path": metadata["path"],
+            "finding_origin": "scanner", "scan_finding": metadata, "diff": header + diff,
+        }))
+        return read_report(subprocess.run(
+            [str(cli), "validate", str(checkout), str(proposal_path)],
+            capture_output=True, text=True, env=environment, timeout=360,
+        ))
+
+    fix_diff = f"@@ -3 +3 @@\n-{original}\n+{fixed}\n"
+    fixed_report = validate(fix_diff, env)
+    assert fixed_report["patch_application"]["status"] == "applied", fixed_report
+    assert fixed_report["scanner"]["base"]["status"] == "present", fixed_report
+    assert fixed_report["scanner"]["patched"]["status"] == "absent", fixed_report
+
+    shifted = validate(f"@@ -3 +3,2 @@\n+    # Preserve the current query.\n {original}\n", env)
+    assert shifted["scanner"]["patched"]["status"] == "present", shifted
+    assert shifted["scanner"]["patched"]["matches"][0]["start"]["line"] == 4, shifted
+
+    failure_bin = temp / "rescan-failure"
+    failure_bin.mkdir()
+    scanner = failure_bin / "semgrep"
+    scanner.write_text(
+        f'#!/bin/sh\nif [ "$1" = --version ]; then echo {SEMGREP_VERSION}; exit 0; fi\n'
+        'echo "simulated rescan failure" >&2\nexit 1\n'
+    )
+    scanner.chmod(0o755)
+    failed = validate(fix_diff, {**env, "PATH": os.pathsep.join((str(failure_bin), env["PATH"]))})
+    assert failed["patch_application"]["status"] == "applied", failed
+    assert failed["scanner"]["status"] == "failed", failed
+    for side in ("base", "patched"):
+        assert "simulated rescan failure" in failed["scanner"][side]["diagnostic"], failed
+
+
 def main():
     checkout = Path.cwd()
     with TemporaryDirectory(prefix="openremediate-check-") as directory:
@@ -101,6 +154,7 @@ def main():
         second = read_report(scan(cli, examples, env))
         assert second == first, (first, second)
         verify_context(cli, checkout, temp, env, first)
+        verify_rescan(cli, checkout, temp, env, first)
 
         bound_only = temp / "bound-only"
         bound_only.mkdir()
@@ -119,7 +173,7 @@ def main():
         assert failed.returncode == 2 and not failed.stdout, failed
         assert diagnostic in failed.stderr, failed
 
-    print("Scanner and finding context verification passed.")
+    print("Scanner, finding context, and rescan verification passed.")
 
 
 if __name__ == "__main__":

@@ -70,7 +70,7 @@ From the root of a fresh checkout on macOS or Linux, with Python 3.11+ and Git a
 python3 tests/verify_scanner.py
 ```
 
-The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure. It also checks context intake from a scan finding and a manually reported JavaScript issue.
+The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure. It also checks context intake from a scan finding and a manually reported JavaScript issue, then verifies scanner replay for a fixed finding, a shifted finding, and a scanner failure.
 
 ## Read source context for a finding
 
@@ -139,6 +139,14 @@ Provide one executable and its arguments after `--check`. It runs directly in ea
 The JSON records the base commit, SHA-256 digest of the saved diff, patch application result, and both check outcomes. For this fixture, the base check prints `hello` and fails, and the patched check prints `Welcome!` and passes. A check can also report a launch error or timeout. Leave off `--check` for patch application only, which marks both behavior checks as omitted. If patch application fails, a supplied check still runs on the base and is skipped on the patched side.
 
 Exit `0` means the patch applied and the patched check passed or was omitted. Exit `1` means patch application or the patched check failed, with details in the JSON. Exit `2` indicates invalid input or a setup error and prints a diagnostic to stderr.
+
+### Recheck a scanner finding
+
+Proposals made from scan findings carry the original rule ID, path, fingerprint, scan directory, and provenance. During validation, the `scanner` result replays the original scan directory in both disposable checkouts. Use the Semgrep version and bundled ruleset recorded in the proposal. Version or digest mismatches, scanner errors, and skipped source files are reported as scanner failures.
+
+The base scan looks for the original fingerprint. The patched scan matches the same rule and file against the original finding’s source range projected through the applied diff. Match locations in the report show where the finding appears after a line shift. If the base finding cannot be confirmed, the patched result is unknown. Contributor reports and older proposals without scanner metadata skip this step and report the reason.
+
+Check `scanner` separately from patch application and behavior checks. Scanner outcomes do not change the validation exit code. An absent finding means the original match was not reproduced by that scanner and ruleset.
 
 Run the offline validation tests with `python3 -m unittest discover -s tests -p test_validation.py`.
 

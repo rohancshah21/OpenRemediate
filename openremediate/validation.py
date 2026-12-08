@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from .context import bounded_text
 from .proposal import MAX_DIFF_CHARS, proposal_path, validate_diff
+from .rescan import rescan
 
 
 MAX_PROPOSAL_BYTES = 128 * 1024
@@ -50,7 +51,7 @@ def read_proposal(path):
     base = proposal["base_commit"]
     if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("Expected a full Git base commit SHA.")
-    return base, proposal_path(proposal["path"]), bounded_text(proposal["diff"], "Proposal diff", MAX_DIFF_CHARS)
+    return proposal
 
 
 def apply_patch(checkout, env, path, diff):
@@ -106,7 +107,11 @@ def disposable_checkout(parent, env, source, name, revision):
 def validate(args):
     if args.check == []:
         raise ValueError("--check requires an executable and optional arguments.")
-    revision, path, diff = read_proposal(args.proposal)
+    proposal = read_proposal(args.proposal)
+    revision = proposal["base_commit"]
+    path = proposal_path(proposal["path"])
+    diff = bounded_text(proposal["diff"], "Proposal diff", MAX_DIFF_CHARS)
+    scan_finding = proposal.get("scan_finding")
     # Use the committed files and keep caller Git configuration out of temporary checkouts.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(
@@ -122,10 +127,23 @@ def validate(args):
         parent = Path(directory)
         patched = disposable_checkout(parent, env, source, "patched", revision)
         application = apply_patch(patched, env, path, diff)
+        applied = application["status"] == "applied"
+        base = None
+        if args.check is not None or scan_finding is not None:
+            base = disposable_checkout(parent, env, source, "base", revision)
+        actual_diff = ""
+        if applied and scan_finding is not None:
+            actual_diff = git_stdout(
+                patched, env, "--literal-pathspecs", "diff", "--cached", "--unified=0",
+                "--no-ext-diff", "--no-textconv", "--no-renames", "--", path,
+            )
+        scanner = rescan(
+            base, patched if applied else None, scan_finding,
+            proposal.get("finding_origin"), path, revision, actual_diff, env,
+        )
         if args.check is None:
             before = after = check_result("omitted", reason="No behavior check was supplied.")
         else:
-            base = disposable_checkout(parent, env, source, "base", revision)
             before = run_check(base, env, args.check)
             after = (
                 run_check(patched, env, args.check)
@@ -138,6 +156,7 @@ def validate(args):
         "base_commit": revision,
         "diff_sha256": hashlib.sha256(diff.encode("utf-8")).hexdigest(),
         "patch_application": application,
+        "scanner": scanner,
         "check_command": args.check,
         "checks": {"base": before, "patched": after},
     }

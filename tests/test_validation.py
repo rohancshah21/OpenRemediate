@@ -39,10 +39,10 @@ class ValidationTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.checkout, text=True)
 
-    def validate(self, diff=DIFF, check=None):
+    def validate(self, diff=DIFF, check=None, **metadata):
         self.proposal.write_text(json.dumps({
             "schema_version": 1, "base_commit": self.revision,
-            "path": "greeting.js", "diff": diff,
+            "path": "greeting.js", "diff": diff, **metadata,
         }))
         args = ("--check", *check) if check is not None else ()
         before = (self.git("status", "--porcelain"), self.source.read_bytes())
@@ -95,5 +95,14 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["patch_application"]["status"], "applied")
         self.assertIsNone(report["check_command"])
+        self.assertEqual(report["scanner"]["status"], "skipped")
+        self.assertIn("no scanner metadata", report["scanner"]["reason"])
         for check in report["checks"].values():
             self.assertEqual(check["status"], "omitted")
+
+    def test_contributor_issue_skips_rescan(self):
+        code, report = self.validate(check=CHECK, finding_origin="manual")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["scanner"], {
+            "status": "skipped", "reason": "Contributor-reported finding.",
+        })
