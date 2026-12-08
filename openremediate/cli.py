@@ -1,51 +1,74 @@
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from .bundle import add_replay_arguments, replay, validate_command
-from .context import add_context_arguments, build_context
-from .proposal import add_proposal_arguments, propose
-from .scanner import scan
-from .validation import add_validation_arguments
+from .bundle import ValidationBundle
+from .context import ContextBuilder
+from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
+from .scanner import SemgrepScanner
+from .validation import ValidationService
+
+
+class OpenRemediateCLI:
+    def __init__(self):
+        self.parser = argparse.ArgumentParser(prog="openremediate")
+        commands = self.parser.add_subparsers(dest="command", required=True)
+        self.scan_parser = commands.add_parser("scan", help="Scan an authorized local directory")
+        self.scan_parser.add_argument("path", type=Path)
+        self.context_parser = commands.add_parser("context", help="Read committed source for a finding")
+        ContextBuilder.add_arguments(self.context_parser)
+        proposal = commands.add_parser("propose", help="Generate a patch proposal from saved context")
+        ProposalGenerator.add_arguments(proposal)
+        validation = commands.add_parser("validate", help="Replay a saved patch and behavior check")
+        ValidationService.add_arguments(validation)
+        replay = commands.add_parser("replay", help="Verify and rerun a saved validation bundle")
+        ValidationBundle.add_arguments(replay)
+
+    def run(self, argv=None):
+        args = self.parser.parse_args(argv)
+        try:
+            report, code = self._dispatch(args)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            print(f"{args.command.capitalize()} failed: {error}", file=sys.stderr)
+            return 2
+
+        print(json.dumps(report, indent=2))
+        return code
+
+    def _dispatch(self, args):
+        if args.command == "validate":
+            return self._validate(args)
+        if args.command == "replay":
+            return ValidationBundle.read(args.bundle).replay(args.checkout, run_check=args.run_check)
+        if args.command == "propose":
+            return ProposalGenerator(OllamaProvider(args.model)).generate(args.context), 0
+
+        target = args.path.resolve()
+        parser = self.scan_parser if args.command == "scan" else self.context_parser
+        if not target.is_dir():
+            parser.error(f"expected an existing local directory: {target}")
+        if args.command == "scan":
+            return SemgrepScanner(target).scan(), 0
+        return ContextBuilder(target).build(args), 0
+
+    @staticmethod
+    def _validate(args):
+        if args.check == []:
+            raise ValueError("--check requires an executable and optional arguments.")
+        if args.bundle is not None and os.path.lexists(args.bundle):
+            raise ValueError(f"Bundle destination already exists: {args.bundle}")
+        proposal = SavedProposal.read(args.proposal)
+        report, code = ValidationService(args.checkout).validate(proposal, args.check)
+        if args.bundle is not None:
+            ValidationBundle.from_validation(proposal, report).write(args.bundle)
+        return report, code
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="openremediate")
-    commands = parser.add_subparsers(dest="command", required=True)
-    scan_parser = commands.add_parser("scan", help="Scan an authorized local directory")
-    scan_parser.add_argument("path", type=Path)
-    context_parser = commands.add_parser("context", help="Read committed source for a finding")
-    add_context_arguments(context_parser)
-    proposal_parser = commands.add_parser("propose", help="Generate a patch proposal from saved context")
-    add_proposal_arguments(proposal_parser)
-    validation_parser = commands.add_parser("validate", help="Replay a saved patch and behavior check")
-    add_validation_arguments(validation_parser)
-    replay_parser = commands.add_parser("replay", help="Verify and rerun a saved validation bundle")
-    add_replay_arguments(replay_parser)
-    args = parser.parse_args()
-    exit_code = 0
-
-    try:
-        if args.command == "validate":
-            report, exit_code = validate_command(args)
-        elif args.command == "replay":
-            report, exit_code = replay(args)
-        elif args.command == "propose":
-            report = propose(args)
-        else:
-            target = args.path.resolve()
-            command_parser = {"scan": scan_parser, "context": context_parser}[args.command]
-            if not target.is_dir():
-                command_parser.error(f"expected an existing local directory: {target}")
-            report = scan(target) if args.command == "scan" else build_context(target, args)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-        print(f"{args.command.capitalize()} failed: {error}", file=sys.stderr)
-        return 2
-
-    print(json.dumps(report, indent=2))
-    return exit_code
+    return OpenRemediateCLI().run()
 
 
 if __name__ == "__main__":

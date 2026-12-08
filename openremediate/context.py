@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
-from .repository import git, git_error
+from .repository import GitRepository
 
 
 MAX_REPORT_BYTES = 8 * 1024 * 1024
@@ -10,17 +10,6 @@ MAX_SOURCE_BYTES = 1024 * 1024
 MAX_EXCERPT_LINES = 40
 MAX_LINE_CHARS = 300
 PADDING = 3
-
-
-def add_context_arguments(parser):
-    parser.add_argument("path", type=Path, help="Checkout or original scan directory")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--report", type=Path, help="Existing v2 scan report")
-    mode.add_argument("--file", help="Repository-relative file path")
-    parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
-    parser.add_argument("--start-line", type=int)
-    parser.add_argument("--end-line", type=int)
-    parser.add_argument("--description", help="Description of the requested change")
 
 
 def relative_path(value):
@@ -38,128 +27,146 @@ def bounded_text(value, label, limit):
     return value
 
 
-def report_finding(args):
-    fingerprint = args.fingerprint or ""
-    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-        raise ValueError("--report requires a SHA-256 finding --fingerprint.")
-    if any(value is not None for value in (args.start_line, args.end_line, args.description)):
-        raise ValueError("Line range and description are only accepted with --file.")
-    with args.report.open("rb") as report_file:
-        raw = report_file.read(MAX_REPORT_BYTES + 1)
-    if len(raw) > MAX_REPORT_BYTES:
-        raise ValueError("Scan report exceeds the 8 MiB limit.")
-    report = json.loads(raw)
-    if report["schema_version"] != 2:
-        raise ValueError("Expected a scan report with schema_version 2.")
-    provenance = report["provenance"]
-    revision = provenance["commit_sha"]
-    if revision is None:
-        raise ValueError("Scan report has no recorded Git commit SHA.")
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
-        raise ValueError("Expected a full Git commit SHA in scan provenance.")
-    matches = [entry for entry in report["findings"] if entry["fingerprint"] == fingerprint]
-    if len(matches) != 1:
-        raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
-    finding = matches[0]
-    return provenance, {
-        "origin": "scanner",
-        "fingerprint": fingerprint,
-        "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
-        "path": relative_path(finding["path"]),
-        "start_line": finding["start"]["line"],
-        "end_line": finding["end"]["line"],
-        "description": bounded_text(finding["message"], "Finding message", 4000),
-    }
+class ContextBuilder:
+    """Resolve scanner and contributor findings against committed source."""
 
+    def __init__(self, target):
+        self.target = target
 
-def manual_finding(args):
-    if args.fingerprint is not None:
-        raise ValueError("--fingerprint requires --report.")
-    return {
-        "origin": "manual",
-        "fingerprint": None,
-        "rule_id": None,
-        "path": relative_path(args.file),
-        "start_line": args.start_line,
-        "end_line": args.end_line,
-        "description": bounded_text(args.description, "Description", 4000),
-    }
+    @staticmethod
+    def add_arguments(parser):
+        parser.add_argument("path", type=Path, help="Checkout or original scan directory")
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--report", type=Path, help="Existing v2 scan report")
+        mode.add_argument("--file", help="Repository-relative file path")
+        parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
+        parser.add_argument("--start-line", type=int)
+        parser.add_argument("--end-line", type=int)
+        parser.add_argument("--description", help="Description of the requested change")
 
-
-def committed_lines(root, revision, path):
-    # Match a literal path and inspect the tree mode before reading any blob.
-    entry = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
-    if entry.returncode:
-        raise git_error(entry)
-    metadata, _, _ = entry.stdout.partition("\t")
-    mode, _, object_id = (metadata.split() if metadata else ("", "", ""))
-    if mode not in {"100644", "100755"}:
-        raise ValueError(f"Source is missing or is not a regular file at {revision}: {path}")
-    size = git(root, "cat-file", "-s", object_id)
-    if size.returncode:
-        raise git_error(size)
-    if int(size.stdout) > MAX_SOURCE_BYTES:
-        raise ValueError(f"Source exceeds the 1 MiB limit: {path}")
-    blob = git(root, "cat-file", "blob", object_id)
-    if blob.returncode:
-        raise git_error(blob)
-    if "\0" in blob.stdout:
-        raise ValueError(f"Source is not a text file: {path}")
-    return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
-
-
-def build_context(target, args):
-    root_result = git(target, "rev-parse", "--show-toplevel")
-    if root_result.returncode:
-        raise ValueError("Expected a local Git checkout: " + str(git_error(root_result)))
-    root = Path(root_result.stdout.rstrip("\n")).resolve()
-    scan_prefix = target.relative_to(root)
-
-    scan_finding = None
-    if args.report is not None:
-        provenance, finding = report_finding(args)
+    @staticmethod
+    def _report_finding(args):
+        fingerprint = args.fingerprint or ""
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise ValueError("--report requires a SHA-256 finding --fingerprint.")
+        if any(value is not None for value in (args.start_line, args.end_line, args.description)):
+            raise ValueError("Line range and description are only accepted with --file.")
+        with args.report.open("rb") as report_file:
+            raw = report_file.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("Scan report exceeds the 8 MiB limit.")
+        report = json.loads(raw)
+        if report["schema_version"] != 2:
+            raise ValueError("Expected a scan report with schema_version 2.")
+        provenance = report["provenance"]
         revision = provenance["commit_sha"]
-        path = (scan_prefix / finding["path"]).as_posix()
-        scan_finding = {
-            "rule_id": finding["rule_id"],
-            "path": path,
-            "fingerprint": finding["fingerprint"],
-            "scan_root": scan_prefix.as_posix(),
-            "provenance": {
-                key: provenance[key]
-                for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256")
-                if key in provenance
-            },
+        if revision is None:
+            raise ValueError("Scan report has no recorded Git commit SHA.")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+            raise ValueError("Expected a full Git commit SHA in scan provenance.")
+        matches = [entry for entry in report["findings"] if entry["fingerprint"] == fingerprint]
+        if len(matches) != 1:
+            raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
+        finding = matches[0]
+        return provenance, {
+            "origin": "scanner",
+            "fingerprint": fingerprint,
+            "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
+            "path": relative_path(finding["path"]),
+            "start_line": finding["start"]["line"],
+            "end_line": finding["end"]["line"],
+            "description": bounded_text(finding["message"], "Finding message", 4000),
         }
-    else:
-        revision, finding = "HEAD", manual_finding(args)
-        path = finding["path"].as_posix()
 
-    commit = git(root, "rev-parse", "--verify", f"{revision}^{{commit}}")
-    if commit.returncode:
-        raise ValueError(f"Cannot resolve Git commit {revision}.")
-    if revision != "HEAD" and commit.stdout.strip() != revision:
-        raise ValueError(f"Recorded revision is not a commit: {revision}")
-    revision = commit.stdout.strip()
+    @staticmethod
+    def _manual_finding(args):
+        if args.fingerprint is not None:
+            raise ValueError("--fingerprint requires --report.")
+        return {
+            "origin": "manual",
+            "fingerprint": None,
+            "rule_id": None,
+            "path": relative_path(args.file),
+            "start_line": args.start_line,
+            "end_line": args.end_line,
+            "description": bounded_text(args.description, "Description", 4000),
+        }
 
-    start, end = finding["start_line"], finding["end_line"]
-    if type(start) is not int or type(end) is not int or not 1 <= start <= end:
-        raise ValueError("Expected a valid inclusive line range (1 <= start <= end).")
-    lines = committed_lines(root, revision, path)
-    if end > len(lines):
-        raise ValueError(f"Line range ends beyond committed source ({len(lines)} lines): {path}")
+    @staticmethod
+    def _committed_lines(repository, revision, path):
+        # Match a literal path and inspect the tree mode before reading any blob.
+        entry = repository.run("--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+        if entry.returncode:
+            raise repository.error(entry)
+        metadata, _, _ = entry.stdout.partition("\t")
+        mode, _, object_id = (metadata.split() if metadata else ("", "", ""))
+        if mode not in {"100644", "100755"}:
+            raise ValueError(f"Source is missing or is not a regular file at {revision}: {path}")
+        size = repository.run("cat-file", "-s", object_id)
+        if size.returncode:
+            raise repository.error(size)
+        if int(size.stdout) > MAX_SOURCE_BYTES:
+            raise ValueError(f"Source exceeds the 1 MiB limit: {path}")
+        blob = repository.run("cat-file", "blob", object_id)
+        if blob.returncode:
+            raise repository.error(blob)
+        if "\0" in blob.stdout:
+            raise ValueError(f"Source is not a text file: {path}")
+        return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
 
-    first = max(1, start - PADDING)
-    last = min(len(lines), end + PADDING, first + MAX_EXCERPT_LINES - 1)
-    excerpt = [
-        {"line": number, "text": line[:MAX_LINE_CHARS], "truncated": len(line) > MAX_LINE_CHARS}
-        for number, line in enumerate(lines[first - 1:last], start=first)
-    ]
-    return {
-        "schema_version": 1,
-        "revision": revision,
-        "finding": {**finding, "path": path},
-        "scan_finding": scan_finding,
-        "excerpts": excerpt,
-        "excerpt_truncated": last < min(len(lines), end + PADDING),
-    }
+    def build(self, args):
+        try:
+            root = GitRepository(self.target).root()
+        except ValueError as error:
+            raise ValueError(f"Expected a local Git checkout: {error}") from error
+        repository = GitRepository(root)
+        scan_prefix = self.target.relative_to(root)
+
+        scan_finding = None
+        if args.report is not None:
+            provenance, finding = self._report_finding(args)
+            revision = provenance["commit_sha"]
+            path = (scan_prefix / finding["path"]).as_posix()
+            scan_finding = {
+                "rule_id": finding["rule_id"],
+                "path": path,
+                "fingerprint": finding["fingerprint"],
+                "scan_root": scan_prefix.as_posix(),
+                "provenance": {
+                    key: provenance[key]
+                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256")
+                    if key in provenance
+                },
+            }
+        else:
+            revision, finding = "HEAD", self._manual_finding(args)
+            path = finding["path"].as_posix()
+
+        commit = repository.run("rev-parse", "--verify", f"{revision}^{{commit}}")
+        if commit.returncode:
+            raise ValueError(f"Cannot resolve Git commit {revision}.")
+        if revision != "HEAD" and commit.stdout.strip() != revision:
+            raise ValueError(f"Recorded revision is not a commit: {revision}")
+        revision = commit.stdout.strip()
+
+        start, end = finding["start_line"], finding["end_line"]
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end:
+            raise ValueError("Expected a valid inclusive line range (1 <= start <= end).")
+        lines = self._committed_lines(repository, revision, path)
+        if end > len(lines):
+            raise ValueError(f"Line range ends beyond committed source ({len(lines)} lines): {path}")
+
+        first = max(1, start - PADDING)
+        last = min(len(lines), end + PADDING, first + MAX_EXCERPT_LINES - 1)
+        excerpt = [
+            {"line": number, "text": line[:MAX_LINE_CHARS], "truncated": len(line) > MAX_LINE_CHARS}
+            for number, line in enumerate(lines[first - 1:last], start=first)
+        ]
+        return {
+            "schema_version": 1,
+            "revision": revision,
+            "finding": {**finding, "path": path},
+            "scan_finding": scan_finding,
+            "excerpts": excerpt,
+            "excerpt_truncated": last < min(len(lines), end + PADDING),
+        }

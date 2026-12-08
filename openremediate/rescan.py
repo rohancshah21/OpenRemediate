@@ -3,7 +3,7 @@ import subprocess
 from pathlib import PurePosixPath
 
 from .context import relative_path
-from .scanner import scan_files
+from .scanner import SemgrepScanner
 
 
 HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
@@ -41,64 +41,64 @@ def scan_scope(finding, path, revision):
     return prefix, file
 
 
-def scan_checkout(checkout, prefix, file, finding, env):
-    target = (checkout / prefix).resolve()
-    if not target.is_relative_to(checkout.resolve()):
-        raise ValueError("Recorded scan directory is outside the disposable checkout.")
-    _, findings = scan_files(target, expected=finding["provenance"], required_path=file, env=env)
-    return [
-        item for item in findings if item["path"] == file and item["rule_id"] == finding["rule_id"]
-    ]
+class FindingRescan:
+    """Compare scanner results across disposable checkouts."""
 
+    def __init__(self, env):
+        self.env = env
 
-def finding_outcome(matches):
-    return {
-        "status": "present" if matches else "absent",
-        "matches": [{"start": item["start"], "end": item["end"]} for item in matches],
-    }
+    def _scan_checkout(self, checkout, prefix, file, finding):
+        target = (checkout / prefix).resolve()
+        if not target.is_relative_to(checkout.resolve()):
+            raise ValueError("Recorded scan directory is outside the disposable checkout.")
+        scanner = SemgrepScanner(target, env=self.env)
+        _, findings = scanner.scan_files(expected=finding["provenance"], required_path=file)
+        return [
+            item for item in findings if item["path"] == file and item["rule_id"] == finding["rule_id"]
+        ]
 
+    @staticmethod
+    def _finding_outcome(matches):
+        return {
+            "status": "present" if matches else "absent",
+            "matches": [{"start": item["start"], "end": item["end"]} for item in matches],
+        }
 
-def rescan(base, patched, finding, origin, path, revision, patch, env):
-    if finding is None:
-        reason = "Contributor-reported finding." if origin == "manual" else "Proposal has no scanner metadata."
-        return {"status": "skipped", "reason": reason}
+    def run(self, base, patched, finding, origin, path, revision, patch):
+        if finding is None:
+            reason = "Contributor-reported finding." if origin == "manual" else "Proposal has no scanner metadata."
+            return {"status": "skipped", "reason": reason}
 
-    try:
-        prefix, file = scan_scope(finding, path, revision)
-        version = subprocess.run(
-            ["semgrep", "--version"], cwd=base, env={**env, "SEMGREP_ENABLE_VERSION_CHECK": "0"},
-            capture_output=True, text=True, timeout=30,
-        )
-        if version.returncode:
-            raise ValueError(version.stderr.strip() or "Could not determine the Semgrep version.")
-        if version.stdout.strip() != finding["provenance"]["scanner_version"]:
-            raise ValueError("Installed Semgrep version differs from the original scan.")
-    except SCAN_ERRORS as error:
-        return {"status": "failed", "diagnostic": str(error)}
-
-    original = None
-    try:
-        candidates = scan_checkout(base, prefix, file, finding, env)
-        original = next((item for item in candidates if item["fingerprint"] == finding["fingerprint"]), None)
-        before = finding_outcome([original] if original else [])
-    except SCAN_ERRORS as error:
-        before = {"status": "failed", "diagnostic": str(error)}
-
-    if patched is None:
-        after = {"status": "skipped", "reason": "Patch application failed."}
-    else:
         try:
-            candidates = scan_checkout(patched, prefix, file, finding, env)
-            if original is None:
-                after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
-            else:
-                ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], patch))
-                after = finding_outcome([
-                    item for item in candidates
-                    if any(item["start"]["line"] <= end and item["end"]["line"] >= start for start, end in ranges)
-                ])
+            prefix, file = scan_scope(finding, path, revision)
+            if SemgrepScanner(base, env=self.env).version() != finding["provenance"]["scanner_version"]:
+                raise ValueError("Installed Semgrep version differs from the original scan.")
         except SCAN_ERRORS as error:
-            after = {"status": "failed", "diagnostic": str(error)}
+            return {"status": "failed", "diagnostic": str(error)}
 
-    status = "failed" if "failed" in {before["status"], after["status"]} else "completed"
-    return {"status": status, "base": before, "patched": after}
+        original = None
+        try:
+            candidates = self._scan_checkout(base, prefix, file, finding)
+            original = next((item for item in candidates if item["fingerprint"] == finding["fingerprint"]), None)
+            before = self._finding_outcome([original] if original else [])
+        except SCAN_ERRORS as error:
+            before = {"status": "failed", "diagnostic": str(error)}
+
+        if patched is None:
+            after = {"status": "skipped", "reason": "Patch application failed."}
+        else:
+            try:
+                candidates = self._scan_checkout(patched, prefix, file, finding)
+                if original is None:
+                    after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
+                else:
+                    ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], patch))
+                    after = self._finding_outcome([
+                        item for item in candidates
+                        if any(item["start"]["line"] <= end and item["end"]["line"] >= start for start, end in ranges)
+                    ])
+            except SCAN_ERRORS as error:
+                after = {"status": "failed", "diagnostic": str(error)}
+
+        status = "failed" if "failed" in {before["status"], after["status"]} else "completed"
+        return {"status": status, "base": before, "patched": after}
