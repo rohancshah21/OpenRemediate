@@ -70,7 +70,7 @@ From the root of a fresh checkout on macOS or Linux, with Python 3.11+ and Git a
 python3 tests/verify_scanner.py
 ```
 
-The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure. It also checks context intake from a scan finding and a manually reported JavaScript issue, then verifies scanner replay for a fixed finding, a shifted finding, and a scanner failure.
+The check installs OpenRemediate and Semgrep 1.187.0 into a temporary virtual environment. It verifies the expected finding, the empty report for the parameterized example, repeatable provenance and fingerprints, and the exit code and diagnostic for a simulated scanner failure. It also checks context intake from a scan finding and a manually reported JavaScript issue, then verifies scanner replay for a fixed finding, a shifted finding, and a scanner failure. It verifies bundle replay from a second checkout, including check approval and rejection of a changed diff or missing commit.
 
 ## Read source context for a finding
 
@@ -149,6 +149,23 @@ The base scan looks for the original fingerprint. The patched scan matches the s
 Check `scanner` separately from patch application and behavior checks. Scanner outcomes do not change the validation exit code. An absent finding means the original match was not reproduced by that scanner and ruleset.
 
 Run the offline validation tests with `python3 -m unittest discover -s tests -p test_validation.py`.
+
+### Export and replay a validation bundle
+
+Add `--bundle` to save the original proposal, including its diff, alongside the validation report. Place `--bundle` before `--check` when supplying a behavior check.
+
+```sh
+openremediate validate "$fixture" "$fixture/proposal.json" --bundle validation-bundle.json
+```
+
+A recipient can replay the bundle from another checkout containing the recorded commit. Replay verifies the commit and diff digest and produces fresh patch, behavior-check, and scanner outcomes without Ollama. If the original validation recorded a command, the first invocation shows it under `recorded_check_command` and skips execution. Review it before opting in. The receiving machine needs the recorded scanner version, bundled ruleset, and any dependencies the check uses.
+
+```sh
+openremediate replay /path/to/second-checkout validation-bundle.json
+openremediate replay /path/to/second-checkout validation-bundle.json --run-check
+```
+
+A digest mismatch or missing base commit exits `2` with a diagnostic.
 
 ## Intended workflow
 

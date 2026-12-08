@@ -93,13 +93,13 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     proposal_path = temp / "sqlite-proposal.json"
     header = "--- a/examples/formatted_query.py\n+++ b/examples/formatted_query.py\n"
 
-    def validate(diff, environment):
+    def validate(diff, environment, *args):
         proposal_path.write_text(json.dumps({
             "schema_version": 1, "base_commit": context["revision"], "path": metadata["path"],
             "finding_origin": "scanner", "scan_finding": metadata, "diff": header + diff,
         }))
         return read_report(subprocess.run(
-            [str(cli), "validate", str(checkout), str(proposal_path)],
+            [str(cli), "validate", str(checkout), str(proposal_path), *args],
             capture_output=True, text=True, env=environment, timeout=360,
         ))
 
@@ -126,6 +126,54 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     assert failed["scanner"]["status"] == "failed", failed
     for side in ("base", "patched"):
         assert "simulated rescan failure" in failed["scanner"][side]["diagnostic"], failed
+
+
+    bundle_path = temp / "validation-bundle.json"
+    check = [
+        str(cli.with_name("python")), "-c",
+        "from pathlib import Path; import sys; "
+        "sys.exit(0 if 'name = ?' in Path('examples/formatted_query.py').read_text() else 1)",
+    ]
+    exported = validate(fix_diff, env, "--bundle", str(bundle_path), "--check", *check)
+    bundle = json.loads(bundle_path.read_text())
+    assert bundle["proposal"] == json.loads(proposal_path.read_text()), bundle
+    assert bundle["validation"] == exported, bundle
+
+    recipient = temp / "recipient"
+    subprocess.run(["git", "clone", "-q", "--", str(checkout), str(recipient)], check=True)
+
+    def replay(target, bundle_file, *args):
+        return subprocess.run(
+            [str(cli), "replay", str(target), str(bundle_file), *args],
+            capture_output=True, text=True, env=env, timeout=360,
+        )
+
+    preview = read_report(replay(recipient, bundle_path))
+    assert preview["recorded_check_command"] == check and preview["check_command"] is None, preview
+    assert {item["status"] for item in preview["checks"].values()} == {"skipped"}, preview
+    assert preview["patch_application"]["status"] == "applied", preview
+    assert preview["scanner"]["patched"]["status"] == "absent", preview
+
+    replayed = read_report(replay(recipient, bundle_path, "--run-check"))
+    assert replayed["patch_application"] == exported["patch_application"], replayed
+    assert replayed["checks"] == exported["checks"], replayed
+    assert replayed["scanner"] == exported["scanner"], replayed
+    assert replayed["checks"]["base"]["status"] == "failed", replayed
+    assert replayed["checks"]["patched"]["status"] == "passed", replayed
+    assert not subprocess.check_output(["git", "-C", str(recipient), "status", "--porcelain"])
+
+    tampered = temp / "tampered-bundle.json"
+    bundle["proposal"]["diff"] += "\n"
+    tampered.write_text(json.dumps(bundle))
+    rejected = replay(recipient, tampered, "--run-check")
+    assert rejected.returncode == 2 and not rejected.stdout and "diff digest" in rejected.stderr, rejected
+
+    empty_repo = temp / "empty-repo"
+    empty_repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
+    unavailable = replay(empty_repo, bundle_path, "--run-check")
+    assert unavailable.returncode == 2 and not unavailable.stdout, unavailable
+    assert f"Base commit {bundle['base_commit']} is unavailable" in unavailable.stderr, unavailable
 
 
 def main():
@@ -173,7 +221,7 @@ def main():
         assert failed.returncode == 2 and not failed.stdout, failed
         assert diagnostic in failed.stderr, failed
 
-    print("Scanner, finding context, and rescan verification passed.")
+    print("Scanner, finding context, rescan, and bundle replay verification passed.")
 
 
 if __name__ == "__main__":
