@@ -118,6 +118,30 @@ The versioned JSON records the base commit, path, provider, model, rationale, an
 
 Run the credential-free proposal check with `python3 -m unittest discover -s tests -p test_proposal.py`.
 
+## Validate a saved proposal
+
+Use the same fixture and saved proposal from the example above. The example check requires Node.js.
+
+```sh
+openremediate validate "$fixture" "$fixture/proposal.json" --check node -e '
+  const source = require("node:fs").readFileSync("greeting.js");
+  const uri = "data:text/javascript;base64," + source.toString("base64");
+  import(uri).then(({ greeting }) => {
+    console.log(greeting);
+    process.exitCode = greeting === "Welcome!" ? 0 : 1;
+  });
+' > validation.json
+python -m json.tool validation.json
+```
+
+Provide one executable and its arguments after `--check`. It runs directly in each disposable checkout, with a 60-second timeout per run. Use a check you trust. It runs with your local user permissions and must provide any runtime or dependencies it needs. The source checkout stays untouched, and replay uses the saved diff without contacting Ollama.
+
+The JSON records the base commit, SHA-256 digest of the saved diff, patch application result, and both check outcomes. For this fixture, the base check prints `hello` and fails, and the patched check prints `Welcome!` and passes. A check can also report a launch error or timeout. Leave off `--check` for patch application only, which marks both behavior checks as omitted. If patch application fails, a supplied check still runs on the base and is skipped on the patched side.
+
+Exit `0` means the patch applied and the patched check passed or was omitted. Exit `1` means patch application or the patched check failed, with details in the JSON. Exit `2` indicates invalid input or a setup error and prints a diagnostic to stderr.
+
+Run the offline validation tests with `python3 -m unittest discover -s tests -p test_validation.py`.
+
 ## Intended workflow
 
 1. **Scan a specific revision.** Run a pinned ruleset and produce a reproducible report with source locations and scanner metadata.

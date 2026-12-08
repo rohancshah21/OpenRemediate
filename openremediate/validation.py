@@ -1,0 +1,145 @@
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+
+from .context import bounded_text
+from .proposal import MAX_DIFF_CHARS, proposal_path, validate_diff
+
+
+MAX_PROPOSAL_BYTES = 128 * 1024
+MAX_CHECK_OUTPUT_BYTES = 4096
+CHECK_TIMEOUT = 60
+
+
+def add_validation_arguments(parser):
+    parser.add_argument("checkout", type=Path)
+    parser.add_argument("proposal", type=Path, help="Saved proposal JSON")
+    parser.add_argument(
+        "--check", nargs=argparse.REMAINDER, default=None, metavar="COMMAND",
+        help="Trusted check executable and arguments, relative to each disposable checkout",
+    )
+
+
+def run_git(cwd, env, *args, input_text=None):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, input=input_text, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+
+
+def git_stdout(cwd, env, *args):
+    result = run_git(cwd, env, *args)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or f"Git {args[0]} failed.")
+    return result.stdout.rstrip("\n")
+
+
+def read_proposal(path):
+    with path.open("rb") as proposal_file:
+        raw = proposal_file.read(MAX_PROPOSAL_BYTES + 1)
+    if len(raw) > MAX_PROPOSAL_BYTES:
+        raise ValueError("Proposal exceeds the 128 KiB limit.")
+    proposal = json.loads(raw)
+    if proposal["schema_version"] != 1:
+        raise ValueError("Expected proposal schema_version 1.")
+    base = proposal["base_commit"]
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("Expected a full Git base commit SHA.")
+    return base, proposal_path(proposal["path"]), bounded_text(proposal["diff"], "Proposal diff", MAX_DIFF_CHARS)
+
+
+def apply_patch(checkout, env, path, diff):
+    try:
+        validate_diff(diff, path)
+        entry = git_stdout(checkout, env, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", path)
+        mode, _, _ = entry.partition(" ")
+        if mode not in {"100644", "100755"}:
+            raise ValueError("Patch target must be an existing regular file.")
+        result = run_git(checkout, env, "apply", "--index", "--", "-", input_text=diff)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "Git could not apply the patch.")
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        return {"status": "failed", "diagnostic": str(error)}
+    return {"status": "applied"}
+
+
+def check_result(status, **details):
+    return {"status": status, "exit_code": None, **details}
+
+
+def run_check(checkout, env, command):
+    with TemporaryFile() as stdout, TemporaryFile() as stderr:
+        try:
+            result = subprocess.run(
+                command, cwd=checkout, env=env, stdin=subprocess.DEVNULL,
+                stdout=stdout, stderr=stderr, timeout=CHECK_TIMEOUT,
+            )
+            outcome = check_result("passed" if result.returncode == 0 else "failed", exit_code=result.returncode)
+        except subprocess.TimeoutExpired:
+            outcome = check_result("timed_out", reason=f"Check exceeded {CHECK_TIMEOUT} seconds.")
+        except OSError as error:
+            outcome = check_result("error", reason=str(error))
+        for name, output in (("stdout", stdout), ("stderr", stderr)):
+            output.seek(0)
+            raw = output.read(MAX_CHECK_OUTPUT_BYTES + 1)
+            outcome[name] = raw[:MAX_CHECK_OUTPUT_BYTES].decode("utf-8", errors="replace")
+            outcome[f"{name}_truncated"] = len(raw) > MAX_CHECK_OUTPUT_BYTES
+        return outcome
+
+
+def disposable_checkout(parent, env, source, name, revision):
+    git_stdout(
+        parent, env, "clone", "--quiet", "--shared", "--no-checkout", "--template=",
+        "--config", "core.hooksPath=/dev/null", "--", str(source), name,
+    )
+    checkout = parent / name
+    git_stdout(checkout, env, "remote", "remove", "origin")
+    git_stdout(checkout, env, "checkout", "--quiet", "--detach", revision)
+    return checkout
+
+
+def validate(args):
+    if args.check == []:
+        raise ValueError("--check requires an executable and optional arguments.")
+    revision, path, diff = read_proposal(args.proposal)
+    # Use the committed files and keep caller Git configuration out of temporary checkouts.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        GIT_NO_REPLACE_OBJECTS="1", LC_ALL="C",
+    )
+    source = Path(git_stdout(args.checkout.resolve(), env, "rev-parse", "--show-toplevel"))
+    resolved = git_stdout(source, env, "rev-parse", "--verify", f"{revision}^{{commit}}")
+    if resolved != revision:
+        raise ValueError("Proposal base SHA must identify a commit.")
+
+    with TemporaryDirectory(prefix="openremediate-validate-") as directory:
+        parent = Path(directory)
+        patched = disposable_checkout(parent, env, source, "patched", revision)
+        application = apply_patch(patched, env, path, diff)
+        if args.check is None:
+            before = after = check_result("omitted", reason="No behavior check was supplied.")
+        else:
+            base = disposable_checkout(parent, env, source, "base", revision)
+            before = run_check(base, env, args.check)
+            after = (
+                run_check(patched, env, args.check)
+                if application["status"] == "applied"
+                else check_result("skipped", reason="Patch application failed.")
+            )
+
+    report = {
+        "schema_version": 1,
+        "base_commit": revision,
+        "diff_sha256": hashlib.sha256(diff.encode("utf-8")).hexdigest(),
+        "patch_application": application,
+        "check_command": args.check,
+        "checks": {"base": before, "patched": after},
+    }
+    success = application["status"] == "applied" and after["status"] in {"passed", "omitted"}
+    return report, 0 if success else 1

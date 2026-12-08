@@ -34,6 +34,15 @@ def add_proposal_arguments(parser):
     parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
 
 
+def proposal_path(value):
+    path = relative_path(value).as_posix()
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", path):
+        raise ValueError("Proposals require a file path using letters, digits, dots, underscores, or hyphens.")
+    if any(part.lower() == ".git" for part in path.split("/")):
+        raise ValueError("Proposal scope cannot include Git metadata.")
+    return path
+
+
 def load_context(path):
     with path.open("rb") as source:
         raw = source.read(MAX_CONTEXT_BYTES + 1)
@@ -46,11 +55,7 @@ def load_context(path):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise ValueError("Context must contain a full Git revision.")
     finding = record["finding"]
-    path = relative_path(finding["path"]).as_posix()
-    if not re.fullmatch(r"[A-Za-z0-9._/-]+", path):
-        raise ValueError("Proposals require a file path using letters, digits, dots, underscores, or hyphens.")
-    if any(part.lower() == ".git" for part in path.split("/")):
-        raise ValueError("Proposal scope cannot include Git metadata.")
+    path = proposal_path(finding["path"])
     start, end = finding["start_line"], finding["end_line"]
     if type(start) is not int or type(end) is not int or not 1 <= start <= end:
         raise ValueError("Invalid finding line range.")
@@ -119,13 +124,15 @@ def request_ollama(model, context):
         raise ValueError("Malformed Ollama response.") from error
 
 
-def validate_diff(diff, path, excerpts):
+def validate_diff(diff, path, excerpts=None):
     if not diff.endswith("\n") or "\r" in diff or "\0" in diff:
         raise ValueError("Expected a newline-terminated unified diff.")
     lines = diff[:-1].split("\n")
     if lines[:2] != [f"--- a/{path}", f"+++ b/{path}"]:
         raise ValueError("Diff headers must name only the file in the supplied context.")
-    source = {entry["line"]: entry["text"] for entry in excerpts if not entry["truncated"]}
+    source = None
+    if excerpts is not None:
+        source = {entry["line"]: entry["text"] for entry in excerpts if not entry["truncated"]}
     index, delta, previous_end = 2, 0, 0
     changed = False
     while index < len(lines):
@@ -144,7 +151,7 @@ def validate_diff(diff, path, excerpts):
             if line not in {" ", "-", "+"}:
                 raise ValueError("Diff hunk does not match its declared line counts.")
             if line != "+":
-                if source.get(old + removed) != lines[index][1:]:
+                if source is not None and source.get(old + removed) != lines[index][1:]:
                     raise ValueError("Diff old lines must match complete lines in the supplied excerpt.")
                 removed += 1
             if line != "-":

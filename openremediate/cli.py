@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from .context import add_context_arguments, build_context
 from .proposal import add_proposal_arguments, propose
 from .repository import git_provenance
+from .validation import add_validation_arguments, validate
 
 
 def normalize_finding(finding, target):
@@ -75,10 +76,15 @@ def main():
     add_context_arguments(context_parser)
     proposal_parser = commands.add_parser("propose", help="Generate a patch proposal from saved context")
     add_proposal_arguments(proposal_parser)
+    validation_parser = commands.add_parser("validate", help="Replay a saved patch and behavior check")
+    add_validation_arguments(validation_parser)
     args = parser.parse_args()
+    exit_code = 0
 
     try:
-        if args.command == "propose":
+        if args.command == "validate":
+            report, exit_code = validate(args)
+        elif args.command == "propose":
             report = propose(args)
         else:
             target = args.path.resolve()
@@ -91,7 +97,7 @@ def main():
         return 2
 
     print(json.dumps(report, indent=2))
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
