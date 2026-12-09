@@ -1,0 +1,110 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from openremediate.repository import GitRepository
+
+from test_proposal import DIFF, FIXTURE, invoke
+
+
+PUBLIC_URL = "https://example.org/fixtures/greeting.git"
+
+
+class PublicIssueTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.workspace = Path(folder.name)
+        self.source = self.workspace / "upstream"
+        self.source.mkdir()
+        self.git("init", "-q")
+        greeting = self.source / "greeting.js"
+        greeting.write_bytes(FIXTURE.read_bytes())
+        self.commit("Original greeting")
+        self.original = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "original")
+        greeting.write_text("export const greeting = 'newer commit';\n")
+        self.commit("Newer greeting")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.output = self.workspace / "artifacts"
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.source, text=True)
+
+    def commit(self, message):
+        self.git("add", "greeting.js")
+        self.git(
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", message,
+        )
+
+    def run_public_issue(self, result, *extra, url=PUBLIC_URL):
+        run_git = GitRepository.run
+
+        def use_local_transport(repository, *args, **kwargs):
+            if PUBLIC_URL not in args:
+                return run_git(repository, *args, **kwargs)
+            self.assertEqual(repository.env["GIT_ALLOW_PROTOCOL"], "https")
+            self.assertEqual(repository.env["GIT_TERMINAL_PROMPT"], "0")
+            local = GitRepository(repository.path, env={**repository.env, "GIT_ALLOW_PROTOCOL": "file"})
+            fetch_url = self.source.as_uri()
+            return run_git(local, *(fetch_url if arg == PUBLIC_URL else arg for arg in args), **kwargs)
+
+        with (
+            patch.object(GitRepository, "run", use_local_transport),
+            patch("openremediate.proposal.OllamaProvider.request", return_value=result) as provider,
+        ):
+            reply = invoke(
+                "from-url", url, "--file", "greeting.js", "--start-line", "1", "--end-line", "1",
+                "--description", "Change the greeting to Welcome!", "--model", "fixture-model",
+                "--provider", "ollama", "--output-dir", str(self.output), *extra,
+            )
+            return reply, provider
+
+    def test_bundle_pins_requested_tag_and_replays(self):
+        (code, output, error), provider = self.run_public_issue({
+            "rationale": "Update the greeting.", "diff": DIFF, "manual_review": None,
+        }, "--ref", "refs/tags/original")
+        self.assertEqual(code, 0, error)
+        self.assertIn("'hello'", provider.call_args.args[0]["excerpts"][0]["text"])
+        report = json.loads(output)
+        self.assertEqual(report["status"], "validated")
+        self.assertEqual(report["base_commit"], self.original)
+        bundle = json.loads(Path(report["bundle"]).read_text())
+        self.assertEqual(bundle["proposal"]["source"], {"url": PUBLIC_URL, "ref": "refs/tags/original"})
+        self.assertEqual(bundle["base_commit"], self.original)
+        self.assertEqual(bundle["validation"]["patch_application"]["status"], "applied")
+        recipient = self.workspace / "recipient"
+        self.git("clone", "-q", str(self.source), str(recipient))
+        with patch("openremediate.proposal.OllamaProvider.request", side_effect=AssertionError("Replay called Ollama")):
+            code, replay, error = invoke("replay", str(recipient), report["bundle"])
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(replay)["patch_application"]["status"], "applied")
+
+    def test_manual_review_is_saved_at_default_head(self):
+        reason = "Confirm the intended greeting with the contributor."
+        (code, output, error), _ = self.run_public_issue({
+            "rationale": "The greeting needs clarification.", "diff": None, "manual_review": reason,
+        })
+        self.assertEqual(code, 0, error)
+        report = json.loads(output)
+        self.assertEqual((report["status"], report["reason"], report["base_commit"]), (
+            "manual_review", reason, self.head,
+        ))
+        self.assertEqual(json.loads(Path(report["proposal"]).read_text())["manual_review"], reason)
+        self.assertFalse((self.output / "validation-bundle.json").exists())
+
+    def test_unavailable_ref_and_non_https_url_fail_before_model_request(self):
+        for extra, url, diagnostic in (
+            (("--ref", "refs/heads/unavailable"), PUBLIC_URL, "Cannot fetch Git ref"),
+            ((), self.source.as_uri(), "Expected a public HTTPS Git URL"),
+        ):
+            with self.subTest(url=url, extra=extra):
+                (code, output, error), provider = self.run_public_issue({}, *extra, url=url)
+                self.assertEqual((code, output), (2, ""))
+                self.assertIn(diagnostic, error)
+                provider.assert_not_called()
+                self.assertFalse(self.output.exists())

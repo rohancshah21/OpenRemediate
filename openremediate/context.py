@@ -30,8 +30,9 @@ def bounded_text(value, label, limit):
 class ContextBuilder:
     """Resolve scanner and contributor findings against committed source."""
 
-    def __init__(self, target):
+    def __init__(self, target, *, env=None):
         self.target = target
+        self.env = env
 
     @staticmethod
     def add_arguments(parser):
@@ -40,9 +41,13 @@ class ContextBuilder:
         mode.add_argument("--report", type=Path, help="Existing v2 scan report")
         mode.add_argument("--file", help="Repository-relative file path")
         parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
-        parser.add_argument("--start-line", type=int)
-        parser.add_argument("--end-line", type=int)
-        parser.add_argument("--description", help="Description of the requested change")
+        ContextBuilder.add_issue_arguments(parser)
+
+    @staticmethod
+    def add_issue_arguments(parser, *, required=False):
+        parser.add_argument("--start-line", type=int, required=required)
+        parser.add_argument("--end-line", type=int, required=required)
+        parser.add_argument("--description", required=required, help="Description of the requested change")
 
     @staticmethod
     def _report_finding(args):
@@ -116,10 +121,10 @@ class ContextBuilder:
 
     def build(self, args):
         try:
-            root = GitRepository(self.target).root()
+            root = GitRepository(self.target, env=self.env).root()
         except ValueError as error:
             raise ValueError(f"Expected a local Git checkout: {error}") from error
-        repository = GitRepository(root)
+        repository = GitRepository(root, env=self.env)
         scan_prefix = self.target.relative_to(root)
 
         scan_finding = None
