@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from .bundle import ValidationBundle
-from .context import ContextBuilder
+from .context import ContextBuilder, ScanReport
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .repository import GitRepository
+from .scanner import SemgrepScanner
 from .validation import ValidationService
 
 
@@ -55,22 +56,64 @@ class PublicGitSource:
         return repository, revision
 
 
-class PublicIssueRun:
-    """Generate and validate a proposal for a contributor report on a public checkout."""
+class PublicScan:
+    """Scan a pinned public revision and record where it came from."""
 
     @staticmethod
     def add_arguments(parser):
         parser.add_argument("url", help="Public HTTPS Git URL")
         parser.add_argument("--ref", default="HEAD", help="Branch, tag, or commit SHA (default: HEAD)")
-        parser.add_argument("--file", required=True, help="Repository-relative file path")
-        ContextBuilder.add_issue_arguments(parser, required=True)
-        parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
-        parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
-        parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
-        parser.set_defaults(report=None, fingerprint=None)
 
     def run(self, args):
         source = PublicGitSource(args.url, args.ref)
+        with TemporaryDirectory(prefix="openremediate-remote-scan-") as directory:
+            repository, revision = source.fetch(Path(directory).resolve())
+            report = SemgrepScanner(repository.path, env=repository.env).scan()
+            if report["provenance"]["commit_sha"] != revision:
+                raise ValueError("Scan checkout does not match the pinned revision.")
+        report["source"] = {"url": source.url, "ref": source.ref}
+        return report, 0
+
+
+class PublicIssueRun:
+    """Generate and validate a proposal for a selected finding on a public checkout."""
+
+    @staticmethod
+    def add_arguments(parser):
+        parser.add_argument("url", help="Public HTTPS Git URL")
+        parser.add_argument("--ref", help="Branch, tag, or commit SHA for a contributor report (default: HEAD)")
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--file", help="Repository-relative file path")
+        mode.add_argument("--report", type=Path, help="Saved scan-url report")
+        parser.add_argument("--fingerprint", help="Selected fingerprint from the report")
+        ContextBuilder.add_issue_arguments(parser)
+        parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
+        parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
+        parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
+
+    @staticmethod
+    def _select_source(args):
+        if args.report is None:
+            if args.fingerprint is not None:
+                raise ValueError("--fingerprint requires --report.")
+            if any(value is None for value in (args.start_line, args.end_line, args.description)):
+                raise ValueError("--file requires --start-line, --end-line, and --description.")
+            ref = args.ref if args.ref is not None else "HEAD"
+            return PublicGitSource(args.url, ref), ref, None
+
+        if any(value is not None for value in (args.ref, args.start_line, args.end_line, args.description)):
+            raise ValueError("--ref, line range, and description are only accepted with --file.")
+        report = ScanReport.read(args.report)
+        selection = report.select(args.fingerprint)
+        recorded = report.record.get("source")
+        if not isinstance(recorded, dict) or recorded.get("url") != args.url:
+            raise ValueError("Use a scan-url report from the same HTTPS Git URL.")
+        if not isinstance(recorded.get("ref"), str) or not recorded["ref"]:
+            raise ValueError("Scan report has no requested Git ref.")
+        return PublicGitSource(args.url, selection[0]["commit_sha"]), recorded["ref"], selection
+
+    def run(self, args):
+        source, requested_ref, selection = self._select_source(args)
         output = args.output_dir.resolve()
         if os.path.lexists(args.output_dir):
             raise ValueError(f"Output directory already exists: {args.output_dir}")
@@ -78,13 +121,15 @@ class PublicIssueRun:
         with TemporaryDirectory(prefix="openremediate-remote-") as directory:
             workspace = Path(directory).resolve()
             repository, revision = source.fetch(workspace)
-            context = ContextBuilder(repository.path, env=repository.env).build(args)
+            if selection is not None and revision != source.ref:
+                raise ValueError("Fetched checkout does not match the report's pinned revision.")
+            context = ContextBuilder(repository.path, env=repository.env).build(args, selection=selection)
             if context["revision"] != revision:
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             context_path = workspace / "context.json"
             context_path.write_text(json.dumps(context), encoding="utf-8")
             record = generator.generate(context_path)
-            record["source"] = {"url": source.url, "ref": source.ref}
+            record["source"] = {"url": source.url, "ref": requested_ref}
             proposal = SavedProposal(record)
 
             output.mkdir(mode=0o700)

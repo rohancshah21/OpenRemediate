@@ -88,7 +88,7 @@ class SemgrepScanner:
         }, findings
 
     def scan(self):
-        provenance = GitRepository(self.target).provenance()
+        provenance = GitRepository(self.target, env=self.env).provenance()
         scanner, findings = self.scan_files()
         return {
             "schema_version": 2,

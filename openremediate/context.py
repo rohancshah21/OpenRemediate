@@ -27,6 +27,46 @@ def bounded_text(value, label, limit):
     return value
 
 
+class ScanReport:
+    """Load a versioned scanner report and resolve one fingerprint."""
+
+    def __init__(self, record):
+        if record["schema_version"] != 2:
+            raise ValueError("Expected a scan report with schema_version 2.")
+        self.record = record
+
+    @classmethod
+    def read(cls, path):
+        with path.open("rb") as report_file:
+            raw = report_file.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("Scan report exceeds the 8 MiB limit.")
+        return cls(json.loads(raw))
+
+    def select(self, fingerprint):
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint or ""):
+            raise ValueError("--report requires a SHA-256 finding --fingerprint.")
+        provenance = self.record["provenance"]
+        revision = provenance["commit_sha"]
+        if revision is None:
+            raise ValueError("Scan report has no recorded Git commit SHA.")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+            raise ValueError("Expected a full Git commit SHA in scan provenance.")
+        matches = [entry for entry in self.record["findings"] if entry["fingerprint"] == fingerprint]
+        if len(matches) != 1:
+            raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
+        finding = matches[0]
+        return provenance, {
+            "origin": "scanner",
+            "fingerprint": fingerprint,
+            "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
+            "path": relative_path(finding["path"]),
+            "start_line": finding["start"]["line"],
+            "end_line": finding["end"]["line"],
+            "description": bounded_text(finding["message"], "Finding message", 4000),
+        }
+
+
 class ContextBuilder:
     """Resolve scanner and contributor findings against committed source."""
 
@@ -44,44 +84,10 @@ class ContextBuilder:
         ContextBuilder.add_issue_arguments(parser)
 
     @staticmethod
-    def add_issue_arguments(parser, *, required=False):
-        parser.add_argument("--start-line", type=int, required=required)
-        parser.add_argument("--end-line", type=int, required=required)
-        parser.add_argument("--description", required=required, help="Description of the requested change")
-
-    @staticmethod
-    def _report_finding(args):
-        fingerprint = args.fingerprint or ""
-        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-            raise ValueError("--report requires a SHA-256 finding --fingerprint.")
-        if any(value is not None for value in (args.start_line, args.end_line, args.description)):
-            raise ValueError("Line range and description are only accepted with --file.")
-        with args.report.open("rb") as report_file:
-            raw = report_file.read(MAX_REPORT_BYTES + 1)
-        if len(raw) > MAX_REPORT_BYTES:
-            raise ValueError("Scan report exceeds the 8 MiB limit.")
-        report = json.loads(raw)
-        if report["schema_version"] != 2:
-            raise ValueError("Expected a scan report with schema_version 2.")
-        provenance = report["provenance"]
-        revision = provenance["commit_sha"]
-        if revision is None:
-            raise ValueError("Scan report has no recorded Git commit SHA.")
-        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
-            raise ValueError("Expected a full Git commit SHA in scan provenance.")
-        matches = [entry for entry in report["findings"] if entry["fingerprint"] == fingerprint]
-        if len(matches) != 1:
-            raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
-        finding = matches[0]
-        return provenance, {
-            "origin": "scanner",
-            "fingerprint": fingerprint,
-            "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
-            "path": relative_path(finding["path"]),
-            "start_line": finding["start"]["line"],
-            "end_line": finding["end"]["line"],
-            "description": bounded_text(finding["message"], "Finding message", 4000),
-        }
+    def add_issue_arguments(parser):
+        parser.add_argument("--start-line", type=int)
+        parser.add_argument("--end-line", type=int)
+        parser.add_argument("--description", help="Description of the requested change")
 
     @staticmethod
     def _manual_finding(args):
@@ -119,7 +125,7 @@ class ContextBuilder:
             raise ValueError(f"Source is not a text file: {path}")
         return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
 
-    def build(self, args):
+    def build(self, args, *, selection=None):
         try:
             root = GitRepository(self.target, env=self.env).root()
         except ValueError as error:
@@ -129,7 +135,11 @@ class ContextBuilder:
 
         scan_finding = None
         if args.report is not None:
-            provenance, finding = self._report_finding(args)
+            if any(value is not None for value in (args.start_line, args.end_line, args.description)):
+                raise ValueError("Line range and description are only accepted with --file.")
+            if selection is None:
+                selection = ScanReport.read(args.report).select(args.fingerprint)
+            provenance, finding = selection
             revision = provenance["commit_sha"]
             path = (scan_prefix / finding["path"]).as_posix()
             scan_finding = {

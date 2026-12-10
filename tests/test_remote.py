@@ -41,7 +41,7 @@ class PublicIssueTest(unittest.TestCase):
             "commit", "-qm", message,
         )
 
-    def run_public_issue(self, result, *extra, url=PUBLIC_URL):
+    def local_transport(self):
         run_git = GitRepository.run
 
         def use_local_transport(repository, *args, **kwargs):
@@ -53,8 +53,11 @@ class PublicIssueTest(unittest.TestCase):
             fetch_url = self.source.as_uri()
             return run_git(local, *(fetch_url if arg == PUBLIC_URL else arg for arg in args), **kwargs)
 
+        return patch.object(GitRepository, "run", use_local_transport)
+
+    def run_public_issue(self, result, *extra, url=PUBLIC_URL):
         with (
-            patch.object(GitRepository, "run", use_local_transport),
+            self.local_transport(),
             patch("openremediate.proposal.OllamaProvider.request", return_value=result) as provider,
         ):
             reply = invoke(
@@ -108,3 +111,70 @@ class PublicIssueTest(unittest.TestCase):
                 self.assertIn(diagnostic, error)
                 provider.assert_not_called()
                 self.assertFalse(self.output.exists())
+
+    def test_scan_url_returns_empty_report_and_rejects_missing_selection(self):
+        scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64}
+        with (
+            self.local_transport(),
+            patch("openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner, [])),
+            patch("openremediate.proposal.OllamaProvider.request") as provider,
+        ):
+            code, output, error = invoke("scan-url", PUBLIC_URL, "--ref", "refs/tags/original")
+            self.assertEqual(code, 0, error)
+            report = json.loads(output)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["provenance"]["commit_sha"], self.original)
+            self.assertEqual(report["source"], {"url": PUBLIC_URL, "ref": "refs/tags/original"})
+            report_path = self.workspace / "scan.json"
+            report_path.write_text(output)
+
+            for fingerprint, expected in (
+                ((), "requires a SHA-256 finding --fingerprint"),
+                (("--fingerprint", "0" * 64), "matching the fingerprint"),
+            ):
+                code, output, error = invoke(
+                    "from-url", PUBLIC_URL, "--report", str(report_path),
+                    "--provider", "ollama", "--model", "fixture-model",
+                    "--output-dir", str(self.output), *fingerprint,
+                )
+                self.assertEqual((code, output), (2, ""))
+                self.assertIn(expected, error)
+            provider.assert_not_called()
+            self.assertFalse(self.output.exists())
+
+    def test_scan_report_selection_fetches_the_recorded_commit(self):
+        fingerprint = "a" * 64
+        finding = {
+            "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.js",
+            "start": {"line": 1}, "end": {"line": 1}, "message": "Update the original greeting.",
+        }
+        report_path = self.workspace / "scan.json"
+        report_path.write_text(json.dumps({
+            "schema_version": 2,
+            "source": {"url": PUBLIC_URL, "ref": "HEAD"},
+            "provenance": {"commit_sha": self.original, "working_tree": "clean",
+                           "scanner_version": "test", "ruleset_sha256": "b" * 64},
+            "findings": [finding],
+        }))
+        with (
+            self.local_transport(),
+            patch("openremediate.proposal.OllamaProvider.request", return_value={
+                "rationale": "Update the greeting.", "manual_review": None,
+                "replacement": {"start_line": 1, "end_line": 1, "lines": ["export const greeting = 'Welcome!';"]},
+            }) as provider,
+            patch("openremediate.scanner.SemgrepScanner.version", return_value="test"),
+            patch("openremediate.scanner.SemgrepScanner.scan_files",
+                  side_effect=[({}, [finding]), ({}, [])]),
+        ):
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", fingerprint,
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+            )
+        self.assertEqual(code, 0, error)
+        self.assertIn("'hello'", provider.call_args.args[0]["excerpts"][0]["text"])
+        result = json.loads(output)
+        self.assertEqual(result["base_commit"], self.original)
+        bundle = json.loads(Path(result["bundle"]).read_text())
+        self.assertEqual(bundle["proposal"]["scan_finding"]["fingerprint"], fingerprint)
+        scanner = bundle["validation"]["scanner"]
+        self.assertEqual((scanner["base"]["status"], scanner["patched"]["status"]), ("present", "absent"))

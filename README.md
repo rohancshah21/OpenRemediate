@@ -29,7 +29,8 @@ The example scan reports one finding in `formatted_query.py`. The JSON includes 
 | `context <directory>` | Read committed source for a scan report and finding fingerprint, or for a contributor-supplied file, line range, and description. |
 | `propose <context.json>` | Ask a local Ollama model for a single-file diff and rationale, or a reason the finding needs manual review. |
 | `validate <checkout> <proposal.json>` | Apply the saved diff at its base commit in a disposable checkout. Report patch application, optional before-and-after behavior checks, and scanner results when the proposal includes scan provenance. |
-| `from-url <https-git-url>` | Fetch a public Git revision and save a proposal and validation bundle for a contributor report. |
+| `scan-url <https-git-url>` | Scan a pinned public checkout and emit findings for review. |
+| `from-url <https-git-url>` | Save a proposal and validation bundle for a selected scanner finding or contributor report. |
 | `replay <checkout> <bundle.json>` | Verify the bundle's base commit and diff digest, then rerun validation. Review the recorded behavior command before opting in with `--run-check`. |
 
 ## Propose and validate a patch
@@ -67,3 +68,24 @@ openremediate from-url https://github.com/octocat/Spoon-Knife.git \
 ```
 
 The fetched commit is pinned in `proposal.json` and `validation-bundle.json`. This command checks patch application. If the model asks for manual review, the reason is printed and saved in `proposal.json`. To verify a bundle on another checkout containing the pinned commit, run `openremediate replay <checkout> spoon-knife-review/validation-bundle.json` with Ollama stopped.
+
+### Select a scanner finding
+
+Scan the public Python fixture, then copy the fingerprint of the finding you want to review. An empty result has `"findings": []`.
+
+```sh
+url=https://github.com/rohancshah21/OpenRemediate.git
+artifacts=$(mktemp -d)
+openremediate scan-url "$url" --ref b49844f28202befd8e93094f440e96018d627cd8 > "$artifacts/scan.json"
+python -m json.tool "$artifacts/scan.json"
+```
+
+The fixture reports one finding. Use its fingerprint below, or substitute a fingerprint you reviewed in another report. Run with Ollama available:
+
+```sh
+openremediate from-url "$url" --report "$artifacts/scan.json" \
+  --fingerprint 267026dd0c16746a26d38e3e561fa67cb52d928db50a34c4d5438271dc2ce2ff \
+  --provider ollama --model qwen2.5-coder:7b --output-dir "$artifacts/review"
+```
+
+`from-url` fetches the commit recorded in the scan report. The bundle records whether the finding appears before and after the patch. Replay needs the same Semgrep version and ruleset, and works with Ollama stopped.

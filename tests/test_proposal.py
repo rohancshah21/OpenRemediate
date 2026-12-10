@@ -91,12 +91,25 @@ class ProposalTest(unittest.TestCase):
         self.record["scan_finding"] = metadata
         self.context.write_text(json.dumps(self.record))
         code, output, error = self.propose(json.dumps({
-            "rationale": "Update the greeting.", "diff": DIFF, "manual_review": None,
+            "rationale": "Update the greeting.", "manual_review": None,
+            "replacement": {"start_line": 1, "end_line": 1, "lines": ["export const greeting = 'Welcome!';"]},
         }))
         self.assertEqual(code, 0, error)
         proposal = json.loads(output)
         self.assertEqual(proposal["finding_origin"], "scanner")
         self.assertEqual(proposal["scan_finding"], metadata)
+        self.assertTrue(proposal["diff"].endswith("\n"))
+        self.assertIn("+export const greeting = 'Welcome!';", proposal["diff"])
+
+    def test_scanner_replacement_cannot_edit_outside_excerpt(self):
+        self.record["finding"]["origin"] = "scanner"
+        self.context.write_text(json.dumps(self.record))
+        code, output, error = self.propose(json.dumps({
+            "rationale": "Update another line.", "manual_review": None,
+            "replacement": {"start_line": 2, "end_line": 2, "lines": ["replacement"]},
+        }))
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("supplied excerpt", error)
 
     def test_manual_review(self):
         code, output, error = self.propose(json.dumps({
