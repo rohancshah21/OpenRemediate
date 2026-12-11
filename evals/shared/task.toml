@@ -2,10 +2,9 @@ version = "1.0"
 
 [metadata]
 category = "patch-validation"
-tags = ["javascript", "openremediate"]
 
 [verifier]
-timeout_sec = 120.0
+timeout_sec = 150.0
 
 [environment]
 build_timeout_sec = 600.0

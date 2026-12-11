@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "base_commit": "04ef3a6f473deb2499721a8d11f92a7d2c0912f2",
+  "finding_origin": "manual",
+  "scan_finding": null,
+  "path": "src/click/core.py",
+  "provider": "control",
+  "model": "upstream-fix",
+  "rationale": "Use the merged source-only fix from Pallets Click PR #3299.",
+  "diff": "--- a/src/click/core.py\n+++ b/src/click/core.py\n@@ -3110,7 +3110,7 @@\n                 )[1]\n             elif self.is_bool_flag and not self.secondary_opts and not default_value:\n                 default_string = \"\"\n-            elif default_value == \"\":\n+            elif isinstance(default_value, str) and default_value == \"\":\n                 default_string = '\"\"'\n             else:\n                 default_string = str(default_value)\n",
+  "manual_review": null,
+  "upstream": {
+    "issue": 3298,
+    "pull_request": 3299,
+    "fixed_commit": "1458800409ed12076f18451889b0857db36aa522"
+  }
+}

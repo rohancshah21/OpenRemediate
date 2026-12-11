@@ -1,0 +1,21 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "377a8a371a6c212915c625b79e6a4fbc3d1f65a5"
+
+[issue]
+path = "tests/fixtures/greeting.js"
+start = 1
+end = 1
+description = "Change the default greeting to Welcome!"
+proposal_format = "unified_diff"
+
+[check]
+command = ["node", "/tests/case/check.cjs"]
+
+[check.base.greeting]
+status = "failed"
+value = "hello"
+
+[check.patched.greeting]
+status = "passed"
+value = "Welcome!"

@@ -12,8 +12,9 @@ async function main() {
 
   const uri = "data:text/javascript;base64," + Buffer.from(source).toString("base64");
   const { greeting } = await import(uri);
-  console.log(greeting);
-  process.exitCode = greeting === "Welcome!" ? 0 : 1;
+  const passed = greeting === "Welcome!";
+  console.log(JSON.stringify({ cases: { greeting: { status: passed ? "passed" : "failed", value: greeting } } }));
+  process.exitCode = passed ? 0 : 1;
 }
 
 main().catch((error) => {

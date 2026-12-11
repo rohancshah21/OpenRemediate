@@ -1,0 +1,78 @@
+"""Run pinned CLI validation and score the case's declared expectations."""
+
+import json
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+
+class Verifier:
+    def __init__(self):
+        self.case = tomllib.loads(Path("/tests/case.toml").read_text())
+        self.logs = Path("/logs/verifier")
+        self.proposal = Path("/input/proposal.json")
+
+    def classify(self):
+        proposal = json.loads(self.proposal.read_bytes())
+        if (
+            proposal["base_commit"] != self.case["fixture"]["revision"]
+            or proposal["path"] != self.case["issue"]["path"]
+        ):
+            raise ValueError("Proposal must target the case's file at its pinned revision.")
+        if proposal["diff"] is None and isinstance(proposal.get("manual_review"), str):
+            return "manual_review", proposal["manual_review"]
+
+        result = subprocess.run([
+            sys.executable, "-m", "openremediate.cli", "validate", "/opt/fixture", str(self.proposal),
+            "--check", *self.case["check"]["command"],
+        ], capture_output=True, text=True, check=False)
+        (self.logs / "validation.stderr").write_text(result.stderr)
+        if not result.stdout:
+            raise ValueError(result.stderr.strip() or "OpenRemediate produced no validation report.")
+        (self.logs / "validation.json").write_text(result.stdout)
+        report = json.loads(result.stdout)
+        application = report["patch_application"]
+        if application["status"] != "applied":
+            return "patch_application_failed", application.get("diagnostic")
+        if not self.matches(report["checks"]["base"], self.case["check"]["base"]):
+            return "setup_error", "The pinned base did not reproduce the expected control behavior."
+        if result.returncode == 0 and self.matches(report["checks"]["patched"], self.case["check"]["patched"]):
+            return "passed", None
+        return "regression_failed", "The patched checkout did not meet the expected behavior."
+
+    @staticmethod
+    def matches(check, expected):
+        exit_code = int(any(case["status"] != "passed" for case in expected.values()))
+        if check["exit_code"] != exit_code:
+            return False
+        try:
+            actual = json.loads(check["stdout"])["cases"]
+            return all(
+                all(actual[name][key] == value for key, value in fields.items())
+                for name, fields in expected.items()
+            )
+        except (ValueError, KeyError, TypeError):
+            return False
+
+    def run(self):
+        self.logs.mkdir(parents=True, exist_ok=True)
+        try:
+            status, reason = self.classify()
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            status, reason = "setup_error", str(error)
+
+        report = self.logs / "validation.json"
+        if not report.exists():
+            report.write_text(json.dumps({
+                "status": "not_run", "outcome": status, "reason": reason,
+            }, indent=2) + "\n")
+        result = {"status": status}
+        if reason:
+            result["reason"] = reason
+        (self.logs / "outcome.json").write_text(json.dumps(result, indent=2) + "\n")
+        (self.logs / "reward.txt").write_text(f"{int(status == 'passed')}\n")
+
+
+if __name__ == "__main__":
+    Verifier().run()

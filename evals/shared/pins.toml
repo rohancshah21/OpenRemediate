@@ -1,0 +1,6 @@
+harbor = "0.28.0"
+model = "qwen2.5-coder:7b"
+
+[openremediate]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "a46de66207f8577ce540fa889277c2909bc0eb3e"

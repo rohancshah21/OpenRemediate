@@ -90,23 +90,32 @@ openremediate from-url "$url" --report "$artifacts/scan.json" \
 
 `from-url` fetches the commit recorded in the scan report. The bundle records whether the finding appears before and after the patch. Replay needs the same Semgrep version and ruleset, and works with Ollama stopped.
 
-## Harbor greeting eval
+## Harbor evals
 
-This task scores a saved proposal for the JavaScript greeting fixture. It uses pinned Harbor, OpenRemediate, fixture, and Docker image versions. Install Harbor with Python 3.12+ and start Docker with Compose.
+One runner scores saved proposals for the JavaScript greeting fixture and the held-out [Click help regression](https://github.com/pallets/click/issues/3298). It uses pinned Harbor, OpenRemediate, fixture, and Docker image versions. Install Harbor with Python 3.12+ and start Docker with Compose.
 
 ```sh
 python3 -m pip install 'harbor==0.28.0'
 results=$(mktemp -d)
-python3 evals/run_greeting.py --proposal evals/greeting/controls/correct.json --output-dir "$results/correct" --expect-score 1
-python3 evals/run_greeting.py --proposal evals/greeting/controls/wrong-greeting.json --output-dir "$results/wrong" --expect-score 0
+python3 evals/run.py greeting --control correct --output-dir "$results/greeting-correct" --expect-score 1
+python3 evals/run.py greeting --control wrong-greeting --output-dir "$results/greeting-wrong" --expect-score 0
+python3 evals/run.py click-help-default --control upstream --output-dir "$results/click-upstream" --expect-score 1
 ```
 
-With Ollama stopped, expect scores of **1** and **0**, respectively. Both diffs apply. The verifier runs the same Node.js check before and after the patch and scores whether the exported greeting changes from `hello` to `Welcome!`. Each trial saves `validation.json` next to `reward.txt`.
+Scoring works with Ollama stopped. The verifier runs OpenRemediate's `validate` command against both disposable checkouts and saves `validation.json`, `outcome.json`, and `reward.txt`. The Click control uses the source-only [upstream fix](https://github.com/pallets/click/pull/3299) and imports Click directly from each checkout under validation.
 
-To score a fresh proposal, start Ollama with `qwen2.5-coder:7b` available:
+### Generate and score a fresh proposal
+
+Start Ollama for generation. You can stop it before scoring.
 
 ```sh
-python3 evals/run_greeting.py --generate --output-dir "$results/qwen"
+ollama pull qwen2.5-coder:7b
+python3 evals/run.py click-help-default --generate --output-dir "$results/click-qwen"
+python3 evals/run.py click-help-default --proposal "$results/click-qwen/proposal.json" --output-dir "$results/click-qwen-score"
 ```
 
-Generation runs on the host and saves `proposal.json` and `generation.json`, which records the model digest, Ollama version, UTC start time, and elapsed seconds. Harbor scores the saved proposal with Docker networking disabled. You can rescore that file later with `--proposal` and a new output directory.
+Generation runs on the host and saves the proposal, model digest, Ollama version, and timing. The read-only proposal is scored in a network-disabled Docker container. The existing `run_greeting.py` and `run_click.py` commands also work.
+
+### Add a case
+
+Add a directory under [`evals/`](evals) with a `case.toml` defining the fixture commit, issue, check command, and expected outcomes. The check command can use a shared probe under `/tests/` or a case-specific probe staged from `tests/` to `/tests/case/`. Save any control proposals under `controls/`. The probe runs from the checkout under validation, prints a JSON object with a named `cases` map, and exits `0` when all cases pass or `1` when any case fails. The [Click case](evals/click-help-default/case.toml) shows how to require specific baseline failures and patched outcomes. The runner assembles the Harbor task under the output directory using the shared environment and verifier.
