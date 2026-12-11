@@ -1,0 +1,11 @@
+{
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "model_digest": "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364",
+  "ollama_version": "0.40.21",
+  "generation_started_at_utc": "2026-12-11T02:50:15.571251+00:00",
+  "generation_seconds": 4.518,
+  "proposal_format": "unified_diff",
+  "openremediate_revision": "a46de66207f8577ce540fa889277c2909bc0eb3e",
+  "fixture_revision": "377a8a371a6c212915c625b79e6a4fbc3d1f65a5"
+}

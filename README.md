@@ -119,3 +119,21 @@ Generation runs on the host and saves the proposal, model digest, Ollama version
 ### Add a case
 
 Add a directory under [`evals/`](evals) with a `case.toml` defining the fixture commit, issue, check command, and expected outcomes. The check command can use a shared probe under `/tests/` or a case-specific probe staged from `tests/` to `/tests/case/`. Save any control proposals under `controls/`. The probe runs from the checkout under validation, prints a JSON object with a named `cases` map, and exits `0` when all cases pass or `1` when any case fails. The [Click case](evals/click-help-default/case.toml) shows how to require specific baseline failures and patched outcomes. The runner assembles the Harbor task under the output directory using the shared environment and verifier.
+
+### Replay the saved benchmark
+
+With Docker running, score all three saved proposals in one command. Ollama can be stopped.
+
+```sh
+results=$(mktemp -d)
+python3 evals/run_benchmark.py --output-dir "$results/benchmark"
+```
+
+The suite contains a saved Qwen greeting repair, a saved Qwen Click proposal that leaves the regression in place, and a manual-review control for an ambiguous greeting request. The ambiguous case awards a point for requesting the missing information. The saved Qwen proposal that guesses the wording can be scored separately.
+
+```sh
+python3 evals/run.py greeting-abstention --control qwen-guessed \
+  --output-dir "$results/guessed" --expect-score 0
+```
+
+The benchmark writes `summary.json` with counts for passed repairs, regressions, expected abstentions, and setup errors. Each run keeps a copy of its proposals and verifier reports. The checked-in reference validation reports live under each case's `benchmark/` directory. The regression count includes incorrect patches and unexpected abstention or patch decisions. Setup errors are counted separately and make the command exit `2` after writing the summary.

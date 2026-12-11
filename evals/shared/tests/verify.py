@@ -20,8 +20,17 @@ class Verifier:
             or proposal["path"] != self.case["issue"]["path"]
         ):
             raise ValueError("Proposal must target the case's file at its pinned revision.")
-        if proposal["diff"] is None and isinstance(proposal.get("manual_review"), str):
-            return "manual_review", proposal["manual_review"]
+        expected = self.case.get("score", {}).get("expected", "repair")
+        if expected not in {"repair", "abstention"}:
+            raise ValueError(f"Unknown expected outcome: {expected!r}.")
+        diff, reason = proposal["diff"], proposal.get("manual_review")
+        if diff is None and isinstance(reason, str) and reason.strip():
+            status = "expected_abstention" if expected == "abstention" else "manual_review"
+            return status, reason
+        if not isinstance(diff, str) or not diff.strip() or reason is not None:
+            raise ValueError("Proposal must contain either a diff or a manual-review reason.")
+        if expected == "abstention":
+            return "unexpected_patch", "The issue requires manual review before changing the source."
 
         result = subprocess.run([
             sys.executable, "-m", "openremediate.cli", "validate", "/opt/fixture", str(self.proposal),
@@ -71,7 +80,7 @@ class Verifier:
         if reason:
             result["reason"] = reason
         (self.logs / "outcome.json").write_text(json.dumps(result, indent=2) + "\n")
-        (self.logs / "reward.txt").write_text(f"{int(status == 'passed')}\n")
+        (self.logs / "reward.txt").write_text(f"{int(status in {'passed', 'expected_abstention'})}\n")
 
 
 if __name__ == "__main__":

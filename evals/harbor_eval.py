@@ -32,6 +32,14 @@ class GitPin:
         subprocess.run([*git, "checkout", "-q", "--detach", self.revision], check=True)
 
 
+@dataclass(frozen=True)
+class Score:
+    reward: int
+    artifacts: Path
+    status: str
+    reason: str | None
+
+
 class EvalCase:
     """Case-specific data, checks, and saved controls."""
 
@@ -142,7 +150,7 @@ class HarborEval:
             raise ValueError(result.stderr.decode(errors="replace").strip() or "Proposal generation failed.")
         (self.output / "proposal.json").write_bytes(result.stdout)
 
-    def score(self, expected=None):
+    def score(self):
         task = self.case.stage(self.output / "task")
         mount = {
             "type": "bind", "source": str(self.output / "proposal.json"),
@@ -161,10 +169,7 @@ class HarborEval:
         print(f"Harbor score: {reward}")
         print(f"Verifier artifacts: {rewards[0].parent}")
         print(f"Verifier outcome: {outcome['status']}")
-        if outcome["status"] == "setup_error":
-            raise ValueError(outcome["reason"])
-        if expected is not None and reward != expected:
-            raise ValueError(f"Expected score {expected}; got {reward}.")
+        return Score(reward, rewards[0].parent, outcome["status"], outcome.get("reason"))
 
 
 def main(default_case=None, *, score_generated=False):
@@ -200,6 +205,10 @@ def main(default_case=None, *, score_generated=False):
         else:
             shutil.copyfile(candidate, output / "proposal.json")
         if should_score:
-            evaluation.score(args.expect_score)
+            score = evaluation.score()
+            if score.status == "setup_error":
+                raise ValueError(score.reason)
+            if args.expect_score is not None and score.reward != args.expect_score:
+                raise ValueError(f"Expected score {args.expect_score}; got {score.reward}.")
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"Eval failed: {error}\n")

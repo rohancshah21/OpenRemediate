@@ -1,0 +1,11 @@
+[[samples]]
+case = "greeting"
+proposal = "benchmark/proposal.json"
+
+[[samples]]
+case = "click-help-default"
+proposal = "benchmark/proposal.json"
+
+[[samples]]
+case = "greeting-abstention"
+proposal = "controls/manual-review.json"
