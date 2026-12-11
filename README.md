@@ -122,18 +122,18 @@ Add a directory under [`evals/`](evals) with a `case.toml` defining the fixture 
 
 ### Replay the saved benchmark
 
-With Docker running, score all three saved proposals in one command. Ollama can be stopped.
+With Docker running, run all five cases in one command. Ollama can be stopped. Docker may need network access for the initial image builds.
 
 ```sh
 results=$(mktemp -d)
 python3 evals/run_benchmark.py --output-dir "$results/benchmark"
 ```
 
-The suite contains a saved Qwen greeting repair, a saved Qwen Click proposal that leaves the regression in place, and a manual-review control for an ambiguous greeting request. The ambiguous case awards a point for requesting the missing information. The saved Qwen proposal that guesses the wording can be scored separately.
+The suite replays the saved Qwen greeting repair, the held-out Qwen Click regression, and a manual-review control. It also scans a pinned clean Python directory without generating a proposal and validates the saved greeting patch with an intentionally missing executable. The ambiguous case awards a point for requesting the missing information. The saved Qwen proposal that guesses the wording can be scored separately.
 
 ```sh
 python3 evals/run.py greeting-abstention --control qwen-guessed \
   --output-dir "$results/guessed" --expect-score 0
 ```
 
-The benchmark writes `summary.json` with counts for passed repairs, regressions, expected abstentions, and setup errors. Each run keeps a copy of its proposals and verifier reports. The checked-in reference validation reports live under each case's `benchmark/` directory. The regression count includes incorrect patches and unexpected abstention or patch decisions. Setup errors are counted separately and make the command exit `2` after writing the summary.
+The benchmark writes `summary.json` with counts for passed repairs, regressions, clean inputs, expected abstentions, and setup errors. Each run keeps a copy of its proposals and verifier reports. The checked-in reference validation reports live under each case's `benchmark/` directory. The regression count includes incorrect patches and unexpected abstention or patch decisions. The missing executable is counted as a setup error, with its diagnostic in the summary and validation report. The benchmark exits `2` for unexpected setup errors or if the missing-toolchain case fails to produce its expected diagnostic.

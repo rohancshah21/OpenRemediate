@@ -1,0 +1,9 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "a46de66207f8577ce540fa889277c2909bc0eb3e"
+
+[scan]
+directory = "openremediate"
+
+[score]
+expected = "clean_input"

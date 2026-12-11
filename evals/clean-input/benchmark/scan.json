@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "provenance": {
+    "commit_sha": "a46de66207f8577ce540fa889277c2909bc0eb3e",
+    "working_tree": "clean",
+    "scanner_version": "1.187.0",
+    "ruleset_sha256": "e3cf68f2e3fc717a72a1098723e9fa4a3cf34ecdeb27156973c78dd152132926"
+  },
+  "findings": []
+}

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "base_commit": "377a8a371a6c212915c625b79e6a4fbc3d1f65a5",
+  "diff_sha256": "92f3e1db178e1e1784e43e6ea1de5b44690d8506d7ac5f8030f05f16e06550c3",
+  "patch_application": {
+    "status": "applied"
+  },
+  "scanner": {
+    "status": "skipped",
+    "reason": "Contributor-reported finding."
+  },
+  "check_command": [
+    "openremediate-missing-validation-tool"
+  ],
+  "checks": {
+    "base": {
+      "status": "error",
+      "exit_code": null,
+      "reason": "[Errno 2] No such file or directory: 'openremediate-missing-validation-tool'",
+      "stdout": "",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    },
+    "patched": {
+      "status": "error",
+      "exit_code": null,
+      "reason": "[Errno 2] No such file or directory: 'openremediate-missing-validation-tool'",
+      "stdout": "",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    }
+  }
+}

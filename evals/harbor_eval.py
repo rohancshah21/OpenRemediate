@@ -52,7 +52,9 @@ class EvalCase:
         self.model = pins["model"]
         self.app = GitPin(**pins["openremediate"])
         self.fixture = GitPin(**self.config["fixture"])
-        self.issue = self.config["issue"]
+        self.requires_proposal = self.config.get("score", {}).get("expected") != "clean_input"
+        self.image = pins["images"]["validation" if self.requires_proposal else "scan"]
+        self.issue = self.config.get("issue")
         self.controls = {file.stem: file for file in (path / "controls").glob("*.json")}
 
     def stage(self, destination):
@@ -60,10 +62,19 @@ class EvalCase:
         task = destination / self.name
         task.mkdir(parents=True)
         shutil.copyfile(SHARED / "task.toml", task / "task.toml")
-        (task / "instruction.md").write_text(
+        instruction = (
             self.issue["description"] + "\n\nThe verifier scores a saved proposal at `/input/proposal.json`.\n"
+            if self.requires_proposal else
+            "Scan the pinned checkout and verify it has zero findings and no proposal input.\n"
         )
-        shutil.copytree(SHARED / "environment", task / "environment")
+        (task / "instruction.md").write_text(instruction)
+        environment = task / "environment"
+        environment.mkdir()
+        template = SHARED / "environment"
+        shutil.copyfile(template / "docker-compose.yaml", environment / "docker-compose.yaml")
+        (environment / "Dockerfile").write_text(
+            f"FROM {self.image}\n\n" + (template / "Dockerfile.in").read_text()
+        )
         pins = {
             "OPENREMEDIATE_URL": self.app.url,
             "OPENREMEDIATE_REVISION": self.app.revision,
@@ -152,14 +163,16 @@ class HarborEval:
 
     def score(self):
         task = self.case.stage(self.output / "task")
-        mount = {
-            "type": "bind", "source": str(self.output / "proposal.json"),
-            "target": "/input/proposal.json", "read_only": True,
-        }
+        mounts = []
+        if self.case.requires_proposal:
+            mounts.append({
+                "type": "bind", "source": str(self.output / "proposal.json"),
+                "target": "/input/proposal.json", "read_only": True,
+            })
         jobs = self.output / "harbor"
         subprocess.run([
             "harbor", "run", "-p", str(task), "-e", "docker", "-a", "nop",
-            "--jobs-dir", str(jobs), "--job-name", task.name, "--mounts", json.dumps([mount]),
+            "--jobs-dir", str(jobs), "--job-name", task.name, "--mounts", json.dumps(mounts),
         ], check=True)
         rewards = list(jobs.glob(f"{task.name}/*/verifier/reward.txt"))
         if len(rewards) != 1 or not rewards[0].with_name("validation.json").is_file():
@@ -181,6 +194,7 @@ def main(default_case=None, *, score_generated=False):
     mode.add_argument("--proposal", type=Path, help="Score a saved proposal")
     mode.add_argument("--control", help="Score a named control from the case")
     mode.add_argument("--generate", action="store_true", help="Generate a proposal with local Qwen")
+    mode.add_argument("--scan", action="store_true", help="Score a clean-input scan without a proposal")
     parser.add_argument("--output-dir", required=True, type=Path, help="New directory for artifacts")
     parser.add_argument("--expect-score", type=int, choices=(0, 1))
     args = parser.parse_args()
@@ -189,6 +203,10 @@ def main(default_case=None, *, score_generated=False):
         parser.error("--expect-score requires a scoring run")
     try:
         case = EvalCase(cases[default_case or args.case])
+        if args.scan and case.requires_proposal:
+            raise ValueError("--scan requires a clean-input case.")
+        if not args.scan and not case.requires_proposal:
+            raise ValueError("This clean-input case requires --scan.")
         candidate = args.proposal
         if args.control is not None:
             candidate = case.controls.get(args.control)
@@ -202,7 +220,7 @@ def main(default_case=None, *, score_generated=False):
         if args.generate:
             evaluation.generate()
             print(f"Saved proposal and model metadata in {output}", flush=True)
-        else:
+        elif case.requires_proposal:
             shutil.copyfile(candidate, output / "proposal.json")
         if should_score:
             score = evaluation.score()

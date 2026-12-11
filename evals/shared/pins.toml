@@ -4,3 +4,7 @@ model = "qwen2.5-coder:7b"
 [openremediate]
 url = "https://github.com/rohancshah21/OpenRemediate.git"
 revision = "a46de66207f8577ce540fa889277c2909bc0eb3e"
+
+[images]
+validation = "node:22-bookworm@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31"
+scan = "semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062"

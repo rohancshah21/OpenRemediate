@@ -9,3 +9,11 @@ proposal = "benchmark/proposal.json"
 [[samples]]
 case = "greeting-abstention"
 proposal = "controls/manual-review.json"
+
+[[samples]]
+case = "clean-input"
+
+[[samples]]
+case = "missing-toolchain"
+proposal = "../greeting/benchmark/proposal.json"
+expected_setup_diagnostic = "No such file or directory: 'openremediate-missing-validation-tool'"
