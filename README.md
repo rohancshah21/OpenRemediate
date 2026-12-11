@@ -32,6 +32,7 @@ The example scan reports one finding in `formatted_query.py`. The JSON includes 
 | `scan-url <https-git-url>` | Scan a pinned public checkout and emit findings for review. |
 | `from-url <https-git-url>` | Save a proposal and validation bundle for a selected scanner finding or contributor report. |
 | `replay <checkout> <bundle.json>` | Verify the bundle's base commit and diff digest, then rerun validation. Review the recorded behavior command before opting in with `--run-check`. |
+| `publish <bundle.json>` | Preview a patch and publish an approved draft GitHub PR through your fork. |
 
 ## Propose and validate a patch
 
@@ -89,6 +90,18 @@ openremediate from-url "$url" --report "$artifacts/scan.json" \
 ```
 
 `from-url` fetches the commit recorded in the scan report. The bundle records whether the finding appears before and after the patch. Replay needs the same Semgrep version and ruleset, and works with Ollama stopped.
+
+## Publish a draft pull request
+
+Install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`. Then publish a bundle created from a GitHub.com URL:
+
+```sh
+openremediate publish spoon-knife-review/validation-bundle.json
+```
+
+For a bundle made from a local checkout without a recorded URL, pass `--repo OWNER/REPO`. The upstream default branch is used unless you specify `--base BRANCH`. The recorded commit must be on that branch's history.
+
+The command shows the upstream target, fork, exact staged diff, and saved validation report. Type `publish` to approve creating the fork if needed, pushing a branch there, and opening a draft PR with the validation outcomes and diff digest. Running the same command again returns the existing PR URL. The command keeps your local checkout untouched.
 
 ## Harbor evals
 

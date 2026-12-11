@@ -8,6 +8,7 @@ from pathlib import Path
 from .bundle import ValidationBundle
 from .context import ContextBuilder
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
+from .publish import BundlePublisher
 from .remote import PublicIssueRun, PublicScan
 from .scanner import SemgrepScanner
 from .validation import ValidationService
@@ -31,6 +32,8 @@ class OpenRemediateCLI:
         PublicIssueRun.add_arguments(from_url)
         scan_url = commands.add_parser("scan-url", help="Scan a pinned public Git checkout")
         PublicScan.add_arguments(scan_url)
+        publish = commands.add_parser("publish", help="Publish a reviewed bundle as a draft GitHub pull request")
+        BundlePublisher.add_arguments(publish)
 
     def run(self, argv=None):
         args = self.parser.parse_args(argv)
@@ -44,6 +47,8 @@ class OpenRemediateCLI:
         return code
 
     def _dispatch(self, args):
+        if args.command == "publish":
+            return BundlePublisher().run(args)
         if args.command == "scan-url":
             return PublicScan().run(args)
         if args.command == "from-url":

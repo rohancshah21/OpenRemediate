@@ -79,14 +79,7 @@ class ValidationService:
     @staticmethod
     def _apply_patch(repository, diff):
         try:
-            diff.validate()
-            entry = repository.output("--literal-pathspecs", "ls-files", "--stage", "-z", "--", diff.path)
-            mode, _, _ = entry.partition(" ")
-            if mode not in {"100644", "100755"}:
-                raise ValueError("Patch target must be an existing regular file.")
-            result = repository.run("apply", "--index", "--", "-", input_text=diff.text)
-            if result.returncode:
-                raise ValueError(result.stderr.strip() or "Git could not apply the patch.")
+            diff.apply(repository)
         except (ValueError, subprocess.TimeoutExpired) as error:
             return {"status": "failed", "diagnostic": str(error)}
         return {"status": "applied"}

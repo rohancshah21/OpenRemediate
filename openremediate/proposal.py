@@ -203,6 +203,16 @@ class UnifiedDiff:
         if not changed:
             raise ValueError("Diff must contain a change.")
 
+    def apply(self, repository):
+        self.validate()
+        entry = repository.output("--literal-pathspecs", "ls-files", "--stage", "-z", "--", self.path)
+        mode, _, _ = entry.partition(" ")
+        if mode not in {"100644", "100755"}:
+            raise ValueError("Patch target must be an existing regular file.")
+        result = repository.run("apply", "--index", "--", "-", input_text=self.text)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "Git could not apply the patch.")
+
 
 class SavedProposal:
     """A proposal record loaded for validation or replay."""
