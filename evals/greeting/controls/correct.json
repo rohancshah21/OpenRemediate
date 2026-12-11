@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "base_commit": "377a8a371a6c212915c625b79e6a4fbc3d1f65a5",
+  "finding_origin": "manual",
+  "scan_finding": null,
+  "path": "tests/fixtures/greeting.js",
+  "provider": "control",
+  "model": "correct",
+  "rationale": "Set the greeting to Welcome! for the correct control.",
+  "diff": "--- a/tests/fixtures/greeting.js\n+++ b/tests/fixtures/greeting.js\n@@ -1 +1 @@\n-export const greeting = 'hello';\n+export const greeting = 'Welcome!';\n",
+  "manual_review": null
+}

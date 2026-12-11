@@ -89,3 +89,24 @@ openremediate from-url "$url" --report "$artifacts/scan.json" \
 ```
 
 `from-url` fetches the commit recorded in the scan report. The bundle records whether the finding appears before and after the patch. Replay needs the same Semgrep version and ruleset, and works with Ollama stopped.
+
+## Harbor greeting eval
+
+This task scores a saved proposal for the JavaScript greeting fixture. It uses pinned Harbor, OpenRemediate, fixture, and Docker image versions. Install Harbor with Python 3.12+ and start Docker with Compose.
+
+```sh
+python3 -m pip install 'harbor==0.28.0'
+results=$(mktemp -d)
+python3 evals/run_greeting.py --proposal evals/greeting/controls/correct.json --output-dir "$results/correct" --expect-score 1
+python3 evals/run_greeting.py --proposal evals/greeting/controls/wrong-greeting.json --output-dir "$results/wrong" --expect-score 0
+```
+
+With Ollama stopped, expect scores of **1** and **0**, respectively. Both diffs apply. The verifier runs the same Node.js check before and after the patch and scores whether the exported greeting changes from `hello` to `Welcome!`. Each trial saves `validation.json` next to `reward.txt`.
+
+To score a fresh proposal, start Ollama with `qwen2.5-coder:7b` available:
+
+```sh
+python3 evals/run_greeting.py --generate --output-dir "$results/qwen"
+```
+
+Generation runs on the host and saves `proposal.json` and `generation.json`, which records the model digest, Ollama version, UTC start time, and elapsed seconds. Harbor scores the saved proposal with Docker networking disabled. You can rescore that file later with `--proposal` and a new output directory.
