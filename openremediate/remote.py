@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from .bundle import ValidationBundle
 from .context import ContextBuilder, ScanReport
+from .dependencies import CargoAdvisoryScan
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .repository import GitRepository
 from .rescan import SCAN_ERRORS
@@ -102,7 +103,14 @@ class PublicScan:
                     for path in tracked if path not in scanned_set
                 ],
             )
+            if any(Path(path).suffix.lower() == ".rs" for path in tracked):
+                scanner["rust_source"] = {"status": "unsupported", "reason": "No Rust source rules in this profile."}
             report["scanner"] = scanner
+            dependencies, findings = CargoAdvisoryScan().run(repository.path, tracked)
+            report["dependencies"] = dependencies
+            report["findings"].extend(sorted(findings, key=lambda item: (item["path"], item["package"], item["rule_id"])))
+            if dependencies["status"] == "failed":
+                code = 2
         return report, code
 
 

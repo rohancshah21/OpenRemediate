@@ -166,6 +166,36 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(report["scanner"]["skipped_scope"], [{"path": "main.rs", "reason": "unsupported_file"}])
             self.assertEqual(scanner.call_count, 1)
 
+    def test_scan_url_reports_dependency_findings_and_rust_source_coverage(self):
+        self.git("rm", "greeting.js")
+        (self.source / "main.rs").write_text("fn main() {}\n")
+        (self.source / "Cargo.lock").write_text("version = 3\n")
+        self.git("add", "main.rs", "Cargo.lock")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Rust fixture")
+        advisory = {"kind": "dependency", "analyzer": "osv-scanner", "fingerprint": "a" * 64, "path": "Cargo.lock",
+                    "package": "fixture", "resolved_version": "1.0", "advisory": "TEST-1", "rule_id": "TEST-1"}
+        with self.local_transport(), patch(
+            "openremediate.dependencies.CargoAdvisoryScan._scan",
+            return_value=({"status": "completed", "scanner_version": "2.3.3"}, [advisory]),
+        ), patch("openremediate.proposal.OllamaProvider.request") as model:
+            code, output, error = invoke("scan-url", PUBLIC_URL)
+            self.assertEqual(code, 0, error)
+            report = json.loads(output)
+            self.assertEqual(report["findings"], [advisory])
+            self.assertEqual(report["scanner"]["status"], "unsupported")
+            self.assertEqual(report["scanner"]["rust_source"]["status"], "unsupported")
+            self.assertEqual(report["dependencies"]["status"], "completed")
+            report_path = self.workspace / "dependencies.json"
+            report_path.write_text(output)
+            code, _, error = invoke(
+                "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", advisory["fingerprint"],
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("does not support source proposals", error)
+            model.assert_not_called()
+
     def test_scan_report_selection_fetches_the_recorded_commit(self):
         fingerprint = "a" * 64
         finding = {
