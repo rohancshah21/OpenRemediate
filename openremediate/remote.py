@@ -5,12 +5,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from .analyzers import AnalyzerRecipes
 from .bundle import ValidationBundle
 from .context import ContextBuilder, ScanReport
 from .dependencies import CargoAdvisoryScan
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .repository import GitRepository
 from .rescan import SCAN_ERRORS
+from .ruff import RuffRescan
 from .scanner import SemgrepScanner
 from .source_profile import PUBLIC_PROFILE, RULE_REVISION, SOURCE_LANGUAGES
 from .validation import ValidationService
@@ -72,47 +74,55 @@ class PublicScan:
         source = PublicGitSource(args.url, args.ref)
         with TemporaryDirectory(prefix="openremediate-remote-scan-") as directory:
             repository, revision = source.fetch(Path(directory).resolve())
-            tracked = sorted(filter(None, repository.output("ls-files", "-z").split("\0")))
-            eligible = {path for path in tracked if Path(path).suffix.lower() in SOURCE_LANGUAGES}
-            scanner = {"analyzer": "semgrep", "configuration": PUBLIC_PROFILE, "rules_revision": RULE_REVISION}
-            report = {
-                "schema_version": 2, "source": {"url": source.url, "ref": source.ref},
-                "provenance": {"commit_sha": revision, "working_tree": "clean", "source_profile": PUBLIC_PROFILE},
-                "findings": [],
-            }
-            status = "unsupported"
-            scanned = []
-            code = 0
-            if eligible:
-                try:
-                    provenance, findings = SemgrepScanner(
-                        repository.path, env=repository.env, profile=PUBLIC_PROFILE,
-                    ).scan_files()
-                    scanned = provenance.pop("files_scanned", [])
-                    report["provenance"].update(provenance)
-                    report["findings"] = [{**item, "analyzer": "semgrep"} for item in findings]
-                    status = "completed" if scanned else "skipped"
-                except SCAN_ERRORS as error:
-                    scanner["diagnostic"] = str(error)
-                    status, code = "failed", 2
-            scanned_set = set(scanned)
-            scanner.update(
-                status=status, files_scanned=scanned,
-                skipped_scope=[
-                    {"path": path, "reason": "not_scanned" if path in eligible else "unsupported_file"}
-                    for path in tracked if path not in scanned_set
-                ],
-            )
-            if any(Path(path).suffix.lower() == ".rs" for path in tracked):
-                scanner["rust_source"] = {"status": "unsupported", "reason": "No Rust source rules in this profile."}
-            report["scanner"] = scanner
-            dependencies, findings = CargoAdvisoryScan().run(repository.path, tracked)
-            report["dependencies"] = dependencies
-            report["findings"].extend(sorted(findings, key=lambda item: (item["path"], item["package"], item["rule_id"])))
-            if dependencies["status"] == "failed":
-                code = 2
+            report, code = self.scan_checkout(repository, revision)
+        report["source"] = {"url": source.url, "ref": source.ref}
         return report, code
 
+    @staticmethod
+    def scan_checkout(repository, revision):
+        tracked = sorted(filter(None, repository.output("ls-files", "-z").split("\0")))
+        eligible = {path for path in tracked if Path(path).suffix.lower() in SOURCE_LANGUAGES}
+        scanner = {"analyzer": "semgrep", "configuration": PUBLIC_PROFILE, "rules_revision": RULE_REVISION}
+        report = {
+            "schema_version": 2,
+            "provenance": {"commit_sha": revision, "working_tree": "clean", "source_profile": PUBLIC_PROFILE},
+            "findings": [],
+        }
+        status = "unsupported"
+        scanned = []
+        code = 0
+        if eligible:
+            try:
+                provenance, findings = SemgrepScanner(
+                    repository.path, env=repository.env, profile=PUBLIC_PROFILE,
+                ).scan_files()
+                scanned = provenance.pop("files_scanned", [])
+                report["provenance"].update(provenance)
+                report["findings"] = [{**item, "analyzer": "semgrep"} for item in findings]
+                status = "completed" if scanned else "skipped"
+            except SCAN_ERRORS as error:
+                scanner["diagnostic"] = str(error)
+                status, code = "failed", 2
+        scanned_set = set(scanned)
+        scanner.update(
+            status=status, files_scanned=scanned,
+            skipped_scope=[
+                {"path": path, "reason": "not_scanned" if path in eligible else "unsupported_file"}
+                for path in tracked if path not in scanned_set
+            ],
+        )
+        if any(Path(path).suffix.lower() == ".rs" for path in tracked):
+            scanner["rust_source"] = {"status": "unsupported", "reason": "No Rust source rules in this profile."}
+        report["scanner"] = scanner
+        dependencies, findings = CargoAdvisoryScan().run(repository.path, tracked)
+        report["dependencies"] = dependencies
+        report["findings"].extend(sorted(findings, key=lambda item: (item["path"], item["package"], item["rule_id"])))
+        ruff, findings = RuffRescan(repository.env).discover(repository.path, tracked)
+        report["ruff"] = ruff
+        report["findings"].extend(findings)
+        if dependencies["status"] == "failed":
+            code = 2
+        return report, code
 
 
 class PublicIssueRun:
@@ -182,7 +192,12 @@ class PublicIssueRun:
             if record["manual_review"] is not None:
                 return {**report, "status": "manual_review", "reason": record["manual_review"]}, 0
 
-            validation, code = ValidationService(repository.path).validate(proposal, args.check)
+            imported = record.get("analyzer_finding")
+            recipe = (
+                AnalyzerRecipes.profile(imported["analyzer"]).recipe(imported, proposal.diff.path)
+                if imported is not None else None
+            )
+            validation, code = ValidationService(repository.path).validate(proposal, args.check, analyzer_recipe=recipe)
             bundle_path = output / "validation-bundle.json"
             ValidationBundle.from_validation(proposal, validation).write(bundle_path)
             return {

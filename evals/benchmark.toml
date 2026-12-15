@@ -17,3 +17,7 @@ case = "clean-input"
 case = "missing-toolchain"
 proposal = "../greeting/benchmark/proposal.json"
 expected_setup_diagnostic = "No such file or directory: 'openremediate-missing-validation-tool'"
+
+[[samples]]
+case = "url-source-repair"
+proposal = "controls/qwen.json"

@@ -53,7 +53,8 @@ class EvalCase:
         self.app = GitPin(**pins["openremediate"])
         self.fixture = GitPin(**self.config["fixture"])
         self.requires_proposal = self.config.get("score", {}).get("expected") != "clean_input"
-        self.image = pins["images"]["validation" if self.requires_proposal else "scan"]
+        self.discovery = self.config.get("score", {}).get("require_discovery", False)
+        self.image = pins["images"]["validation" if self.requires_proposal and not self.discovery else "scan"]
         self.issue = self.config.get("issue")
         self.controls = {file.stem: file for file in (path / "controls").glob("*.json")}
 
@@ -75,6 +76,17 @@ class EvalCase:
         (environment / "Dockerfile").write_text(
             f"FROM {self.image}\n\n" + (template / "Dockerfile.in").read_text()
         )
+        if self.discovery:
+            shutil.copytree(ROOT.parent / "openremediate", environment / "openremediate",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            with (environment / "Dockerfile").open("a") as dockerfile:
+                dockerfile.write(
+                    '\nCOPY openremediate /opt/openremediate/openremediate\n'
+                    'ENV OPENREMEDIATE_RULE_CACHE=/opt/source-rule-cache\n'
+                    'RUN python3 -c "from contextlib import ExitStack; from pathlib import Path; '
+                    'from openremediate.source_profile import PublicSourceProfile; '
+                    'stack = ExitStack(); stack.enter_context(PublicSourceProfile().configs(Path(\'openremediate/rules.yml\'))); stack.close()"\n'
+                )
         pins = {
             "OPENREMEDIATE_URL": self.app.url,
             "OPENREMEDIATE_REVISION": self.app.revision,
@@ -121,15 +133,33 @@ class HarborEval:
         with TemporaryDirectory(prefix="openremediate-harbor-") as directory:
             workspace = Path(directory).resolve()
             app, fixture = workspace / "app", workspace / "fixture"
-            self.case.app.checkout(app)
+            app_revision = self.case.app.revision
+            if self.case.discovery:
+                app = ROOT.parent
+                app_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=app, text=True).strip()
+            else:
+                self.case.app.checkout(app)
             self.case.fixture.checkout(fixture)
             cli = [sys.executable, "-m", "openremediate.cli"]
             env = {**os.environ, "PYTHONPATH": str(app)}
-            context = subprocess.check_output([
-                *cli, "context", str(fixture), "--file", issue["path"],
-                "--start-line", str(issue["start"]), "--end-line", str(issue["end"]),
-                "--description", issue["description"],
-            ], cwd=app, env=env)
+            if self.case.discovery:
+                scanned = subprocess.check_output([*cli, "scan", str(fixture), "--public-profile"], cwd=app, env=env)
+                (self.output / "scan.json").write_bytes(scanned)
+                report_path = workspace / "scan.json"
+                report_path.write_bytes(scanned)
+                matches = [
+                    item for item in json.loads(scanned)["findings"]
+                    if item["path"] == issue["path"] and item["rule_id"] == self.case.config["scan"]["rule"]
+                ]
+                if len(matches) != 1:
+                    raise ValueError("Expected to discover exactly one matching source diagnostic.")
+                selection = ["--report", str(report_path), "--fingerprint", matches[0]["fingerprint"]]
+            else:
+                selection = [
+                    "--file", issue["path"], "--start-line", str(issue["start"]), "--end-line", str(issue["end"]),
+                    "--description", issue["description"],
+                ]
+            context = subprocess.check_output([*cli, "context", str(fixture), *selection], cwd=app, env=env)
             context_path = workspace / "context.json"
             context_path.write_bytes(context)
             if proposal_format == "structured_line_edit":
@@ -152,7 +182,7 @@ class HarborEval:
             "generation_started_at_utc": started.isoformat(),
             "generation_seconds": round(elapsed, 3),
             "proposal_format": proposal_format,
-            "openremediate_revision": self.case.app.revision,
+            "openremediate_revision": app_revision,
             "fixture_revision": self.case.fixture.revision,
         }
         (self.output / "generation.json").write_text(json.dumps(metadata, indent=2) + "\n")

@@ -11,7 +11,9 @@ from .context import ContextBuilder
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .publish import BundlePublisher
 from .remote import PublicIssueRun, PublicScan
+from .repository import GitRepository
 from .scanner import SemgrepScanner
+from .triage import FindingTriage
 from .validation import ValidationService
 
 
@@ -21,6 +23,7 @@ class OpenRemediateCLI:
         commands = self.parser.add_subparsers(dest="command", required=True)
         self.scan_parser = commands.add_parser("scan", help="Scan an authorized local directory")
         self.scan_parser.add_argument("path", type=Path)
+        self.scan_parser.add_argument("--public-profile", action="store_true", help="Run the URL scan profile on a clean Git checkout")
         self.context_parser = commands.add_parser("context", help="Read committed source for a finding")
         ContextBuilder.add_arguments(self.context_parser)
         proposal = commands.add_parser("propose", help="Generate a patch proposal from saved context")
@@ -33,6 +36,8 @@ class OpenRemediateCLI:
         PublicIssueRun.add_arguments(from_url)
         scan_url = commands.add_parser("scan-url", help="Scan a pinned public Git checkout")
         PublicScan.add_arguments(scan_url)
+        triage = commands.add_parser("triage", help="Rank discovered findings with local Ollama")
+        FindingTriage.add_arguments(triage)
         publish = commands.add_parser("publish", help="Publish a reviewed bundle as a draft GitHub pull request")
         BundlePublisher.add_arguments(publish)
 
@@ -48,6 +53,8 @@ class OpenRemediateCLI:
         return code
 
     def _dispatch(self, args):
+        if args.command == "triage":
+            return FindingTriage().run(args)
         if args.command == "publish":
             return BundlePublisher().run(args)
         if args.command == "scan-url":
@@ -66,6 +73,12 @@ class OpenRemediateCLI:
         if not target.is_dir():
             parser.error(f"expected an existing local directory: {target}")
         if args.command == "scan":
+            if args.public_profile:
+                repository = GitRepository(target)
+                provenance = repository.provenance()
+                if not provenance["commit_sha"] or provenance["working_tree"] != "clean" or target != repository.root():
+                    raise ValueError("--public-profile requires a clean Git checkout root with a commit.")
+                return PublicScan.scan_checkout(repository, provenance["commit_sha"])
             return SemgrepScanner(target).scan(), 0
         return ContextBuilder(target).build(args), 0
 

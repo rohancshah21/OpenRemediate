@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -195,6 +196,58 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("does not support source proposals", error)
             model.assert_not_called()
+
+    def test_ruff_discovery_flows_through_triage_proposal_and_replay(self):
+        ruff = shutil.which("ruff")
+        if not ruff or subprocess.check_output([ruff, "--version"], text=True).strip() != "ruff 0.17.7":
+            self.skipTest("Install ruff==0.17.7 to test native Ruff URL discovery.")
+        (self.source / "maintenance.py").write_text("import math\n\nvalue = 3\n")
+        self.git("add", "maintenance.py")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Unused import fixture")
+        scanner_record = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["maintenance.py"]}
+        with self.local_transport(), patch(
+            "openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner_record, []),
+        ):
+            code, output, error = invoke("scan-url", PUBLIC_URL, "--ref", "HEAD")
+        self.assertEqual(code, 0, error)
+        report = json.loads(output)
+        self.assertEqual(report["ruff"]["status"], "completed")
+        finding, = report["findings"]
+        self.assertEqual((finding["analyzer"], finding["rule_id"]), ("ruff", "F401"))
+        report_path = self.workspace / "ruff-scan.json"
+        report_path.write_text(output)
+        fingerprint = finding["fingerprint"]
+        response = {"ranked": [{"fingerprint": fingerprint, "explanation": "math is unused.",
+                                "repair_scope": "Remove one import.",
+                                "check": "Rerun the recorded analyzer in the checked scope."}]}
+        with self.local_transport(), patch(
+            "openremediate.proposal.OllamaProvider.request_structured", return_value=response,
+        ) as triage:
+            code, output, error = invoke("triage", str(report_path), "--model", "fixture-model")
+            self.assertEqual(code, 0, error)
+            self.assertEqual(json.loads(output)["ranked"], response["ranked"])
+            self.assertEqual(triage.call_args.args[0]["findings"][0]["excerpts"][0]["text"], "import math")
+            response["ranked"][0]["fingerprint"] = "0" * 64
+            code, _, error = invoke("triage", str(report_path), "--model", "fixture-model")
+            self.assertEqual(code, 2)
+            self.assertIn("unknown or repeated fingerprint", error)
+
+        with self.local_transport(), patch("openremediate.proposal.OllamaProvider.request", return_value={
+            "rationale": "Remove the unused import.", "manual_review": None,
+            "replacement": {"start_line": 1, "end_line": 1, "lines": []},
+        }):
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", fingerprint,
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+            )
+        self.assertEqual(code, 0, error)
+        result = json.loads(output)
+        self.assertEqual(result["validation"]["verification"]["status"], "verified")
+        self.assertEqual(result["validation"]["analyzer_recipe"]["analyzer"], "ruff")
+        code, output, error = invoke("replay", str(self.source), result["bundle"])
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["verification"]["status"], "verified")
 
     def test_scan_report_selection_fetches_the_recorded_commit(self):
         fingerprint = "a" * 64

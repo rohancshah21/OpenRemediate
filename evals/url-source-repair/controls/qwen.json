@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "base_commit": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+  "finding_origin": "scanner",
+  "scan_finding": {
+    "rule_id": "insecure-hash-algorithm-md5",
+    "analyzer": "semgrep",
+    "start": {
+      "line": 7,
+      "col": 12,
+      "offset": 138
+    },
+    "end": {
+      "line": 7,
+      "col": 32,
+      "offset": 158
+    },
+    "path": "examples/url_discovery/digest.py",
+    "fingerprint": "70c5433b4a6463dc95d81f504472fc3b3b165157626a1c3b1c1176bd4492d242",
+    "scan_root": ".",
+    "provenance": {
+      "commit_sha": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+      "working_tree": "clean",
+      "scanner_version": "1.187.0",
+      "ruleset_sha256": "84ed0c0a34a1e8a1c9ab731c63be15358eb9d4600637b65ed90b887bde6d0529",
+      "source_profile": "semgrep-community-v1"
+    }
+  },
+  "path": "examples/url_discovery/digest.py",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "rationale": "Replace MD5 with a more secure hash algorithm like SHA256.",
+  "diff": "--- a/examples/url_discovery/digest.py\n+++ b/examples/url_discovery/digest.py\n@@ -4,4 +4,4 @@\n \n \n def artifact_digest(payload: bytes) -> str:\n-    return hashlib.md5(payload).hexdigest()\n+    return hashlib.sha256(payload).hexdigest()\n",
+  "manual_review": null,
+  "source": {
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "ref": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
+  }
+}

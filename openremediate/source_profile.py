@@ -1,10 +1,11 @@
 """Pinned Semgrep Community rules fetched directly from their upstream publisher."""
 
 import hashlib
+import os
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
 PUBLIC_PROFILE = "semgrep-community-v1"
@@ -31,19 +32,39 @@ class PublicSourceProfile:
         with TemporaryDirectory(prefix="openremediate-rules-") as directory:
             paths = [bundled]
             digest = hashlib.sha256(bundled.read_bytes())
+            cache_value = os.environ.get("OPENREMEDIATE_RULE_CACHE")
+            cache = Path(cache_value).resolve() if cache_value else None
+            if cache is not None:
+                cache.mkdir(parents=True, exist_ok=True)
             for rule, expected in RULE_FILES:
-                url = f"https://raw.githubusercontent.com/semgrep/semgrep-rules/{RULE_REVISION}/{rule}"
-                result = subprocess.run(
-                    ["curl", "--disable", "--fail", "--silent", "--show-error", "--proto", "=https",
-                     "--max-time", "15", "--max-filesize", "524288", "--", url],
-                    capture_output=True, timeout=20,
-                )
-                if result.returncode:
-                    raise ValueError(f"Cannot retrieve pinned rule {rule}: {result.stderr.decode(errors='replace').strip()}")
-                if hashlib.sha256(result.stdout).hexdigest() != expected:
+                cached = cache / expected if cache is not None else None
+                if cached is not None and cached.is_file():
+                    with cached.open("rb") as stream:
+                        raw = stream.read(524289)
+                else:
+                    url = f"https://raw.githubusercontent.com/semgrep/semgrep-rules/{RULE_REVISION}/{rule}"
+                    result = subprocess.run(
+                        ["curl", "--disable", "--fail", "--silent", "--show-error", "--proto", "=https",
+                         "--max-time", "15", "--max-filesize", "524288", "--", url],
+                        capture_output=True, timeout=20,
+                    )
+                    if result.returncode:
+                        diagnostic = result.stderr.decode(errors="replace").strip()
+                        raise ValueError(f"Cannot retrieve pinned rule {rule}: {diagnostic}")
+                    raw = result.stdout
+                if hashlib.sha256(raw).hexdigest() != expected:
                     raise ValueError(f"Pinned upstream rule digest mismatch: {rule}")
+                if cached is not None and not cached.exists():
+                    with NamedTemporaryFile(dir=cache, delete=False) as stream:
+                        temporary = Path(stream.name)
+                        try:
+                            stream.write(raw)
+                            stream.close()
+                            temporary.replace(cached)
+                        finally:
+                            temporary.unlink(missing_ok=True)
                 digest.update(bytes.fromhex(expected))
                 path = Path(directory) / Path(rule).name
-                path.write_bytes(result.stdout)
+                path.write_bytes(raw)
                 paths.append(path)
             yield paths, digest.hexdigest()

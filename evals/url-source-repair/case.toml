@@ -1,0 +1,25 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
+
+[issue]
+path = "examples/url_discovery/digest.py"
+description = "Score the proposal for the discovered insecure hash diagnostic."
+start = 7
+end = 7
+
+[scan]
+rule = "insecure-hash-algorithm-md5"
+
+[score]
+expected = "repair"
+require_discovery = true
+
+[check]
+command = ["python3", "/tests/case/check.py"]
+
+[check.base.digest]
+status = "failed"
+
+[check.patched.digest]
+status = "passed"

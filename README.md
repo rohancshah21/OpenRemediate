@@ -23,6 +23,7 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
 | `scan-url <url>` | Scan a public HTTPS Git repository at a pinned revision. |
 | `context <directory>` | Extract committed source around a selected finding or contributor-reported issue. |
 | `propose <context.json>` | Ask a local Ollama model for a single-file diff or a manual-review reason. |
+| `triage <report.json>` | Rank selected URL scan findings using local Ollama and committed source context. |
 | `from-url <url>` | Turn a selected scan finding or contributor report into a saved proposal and validation bundle. |
 | `validate <checkout> <proposal.json>` | Apply the patch in a disposable checkout and record application, behavior checks, and scanner outcomes separately. |
 | `replay <checkout> <bundle.json>` | Verify the base commit and diff digest, then rerun validation. |
@@ -58,6 +59,7 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
   ```
 
 - **Start from a public URL.** Use `scan-url <url> --ref <revision>` to save and review a report. The URL scan uses the bundled SQLite rule and a pinned selection of Semgrep Community security rules for Python, JavaScript, and TypeScript. It downloads upstream rules using `curl`, verifies their digests, and reports scanned files, skipped files, and scanner status. A completed scan with no findings, unsupported source, and a scanner failure have distinct outcomes. Then run `from-url` with the same URL, `--report`, and `--fingerprint`. For a contributor report, use the file, line range, and description flags instead. Supply `--provider ollama --model qwen2.5-coder:7b --output-dir <new-directory>` to generate artifacts. Add `--check <command> [args...]` as the final option to verify behavior on both revisions. The public source profile and its digest are saved for replay.
+- **Discover and triage maintenance findings.** Install `ruff==0.17.7` to include unused-import findings in `scan-url`. Pass their fingerprints to `from-url` for the same proposal and replay workflow. Use `openremediate triage scan.json --model qwen2.5-coder:7b` to rank up to five findings by evidence, repair scope, and available checks. Repeat `--fingerprint` to choose specific findings.
 - **Discover Cargo advisories.** With [OSV-Scanner](https://google.github.io/osv-scanner/) 2.x on `PATH`, `scan-url` checks tracked `Cargo.lock` files and reports package names, resolved versions, and advisory IDs alongside source findings. The dependency scanner queries OSV and reports its status separately. Rust source coverage appears in the source scan status. Dependency upgrades require a manifest and lockfile workflow.
 - **Check and replay a saved patch.** Add `--check <command> [args...]` to `validate` for a trusted behavior check. `replay` works with Ollama stopped and runs the recorded check only with `--run-check`. Analyzer replay uses the saved recipe and requires its pinned executable on `PATH`. Imported findings without a recipe report analyzer verification as `unavailable`.
 - **Read the verification verdict.** `verified` means the pinned analyzer found the original issue on the base, confirmed it cleared after the patch, and found no new findings in scope. Any supplied behavior check must also pass on the patched checkout. Suppressions and incomplete evidence yield `unverified` with reasons. The verdict is separate from the exit code. Replay shows both fresh and recorded verdicts, with `unavailable` for the recorded verdict in older bundles. Draft PRs show the saved verdict.
@@ -65,7 +67,7 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
 
 ## Evals
 
-AI-generated patches need evidence that the reported problem is gone and that behavior still works. OpenRemediate records patch application, before-and-after behavior checks, and scanner results separately. The pinned Harbor benchmark exercises five outcomes, including a successful greeting repair, a held-out Click regression, appropriate manual review, a clean scan, and a missing-tool diagnostic. Each result is evidence for the conditions that case actually checked.
+AI-generated patches need evidence that the reported problem is gone and that behavior still works. OpenRemediate records patch application, before-and-after behavior checks, and scanner results separately. The pinned Harbor benchmark exercises discovery and repair alongside a successful greeting repair, a held-out Click regression, appropriate manual review, a clean scan, and a missing-tool diagnostic. Each result is evidence for the conditions that case actually checked.
 
 With Python 3.12+ and Docker Compose running, score the saved proposals with Ollama stopped:
 
@@ -78,3 +80,5 @@ python evals/run_benchmark.py --output-dir "$results/benchmark"
 ```
 
 The run saves `summary.json` and per-case reports. Use `python3 evals/run.py --help` to score a control or generate a fresh proposal. Each [case manifest](evals/click-help-default/case.toml) declares its fixture, check command, and expected outcomes. Run `python3 tests/verify_scanner.py` for the Semgrep workflow. With mypy installed, run `python3 -m unittest discover -s tests -p test_mypy.py` to check the saved-proposal workflow and replay from a second checkout without Ollama.
+
+Run `python3 evals/run.py url-source-repair --control qwen --output-dir <new-directory> --expect-score 1` to score the saved source repair with Harbor. The verifier records discovery and a verified rescan, and the benchmark also scores an expected abstention.

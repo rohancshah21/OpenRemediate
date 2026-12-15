@@ -74,6 +74,9 @@ class OllamaProvider:
     def request(self, context, *, edit_lines=False):
         properties = LINE_EDIT_PROPERTIES if edit_lines else RESPONSE_PROPERTIES
         instructions = LINE_EDIT_INSTRUCTIONS if edit_lines else INSTRUCTIONS
+        return self.request_structured(context, instructions, properties)
+
+    def request_structured(self, context, instructions, properties):
         payload = {
             "model": self.model,
             "messages": [
@@ -288,6 +291,7 @@ class ProposalGenerator:
             previous = number
         if not lines[0]["line"] <= start <= lines[-1]["line"]:
             raise ValueError("Excerpt must include the first line of the finding.")
+        metadata = record.get("analyzer_finding") or record.get("scan_finding") or {}
         return revision, path, {
             "path": path,
             "start_line": start,
@@ -295,8 +299,8 @@ class ProposalGenerator:
             "description": description,
             "excerpts": lines,
             **(
-                {"analyzer": finding["analyzer"], "rule_id": finding["rule_id"]}
-                if finding.get("analyzer") is not None else {}
+                {"analyzer": metadata["analyzer"], "rule_id": finding["rule_id"]}
+                if metadata.get("analyzer") is not None else {}
             ),
         }, record
 

@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from .analyzer import TrustedAnalyzer
+from .rescan import SCAN_ERRORS
 
 
 RUFF_VERSION = "0.17.7"
@@ -52,3 +53,26 @@ class RuffRescan(TrustedAnalyzer):
             )
             findings.append(self.diagnostic(path, item["code"], item["message"], start, end))
         return findings
+
+    def discover(self, checkout, tracked):
+        paths = [path for path in tracked if Path(path).suffix in {".py", ".pyi"}]
+        evidence = {"analyzer": self.name, "profile": "F401", "files_scanned": [], "skipped_scope": []}
+        if not paths:
+            return {**evidence, "status": "unsupported"}, []
+        try:
+            executable = self._executable()
+        except SCAN_ERRORS as error:
+            return {**evidence, "status": "unavailable", "diagnostic": str(error)}, []
+        findings = []
+        for path in paths:
+            try:
+                findings.extend(
+                    {**item, "analyzer": self.name, "severity": "WARNING"}
+                    for item in self._scan(executable, checkout, path)
+                    if item["rule_id"] == self.rule
+                )
+                evidence["files_scanned"].append(path)
+            except SCAN_ERRORS as error:
+                evidence["skipped_scope"].append({"path": path, "reason": str(error)})
+        status = "partial" if evidence["skipped_scope"] else "completed"
+        return {**evidence, "status": status, "scanner_version": self.version}, findings

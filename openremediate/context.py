@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -59,9 +60,9 @@ class ScanReport:
             raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
         finding = matches[0]
         analyzer = finding.get("analyzer", "semgrep")
-        if analyzer != "semgrep":
+        if analyzer not in {"semgrep", "ruff"}:
             raise ValueError("The selected finding does not support source proposals.")
-        return provenance, {
+        selected = {
             "analyzer": analyzer,
             "start": finding["start"],
             "end": finding["end"],
@@ -73,6 +74,16 @@ class ScanReport:
             "end_line": finding["end"]["line"],
             "description": bounded_text(finding["message"], "Finding message", 4000),
         }
+        if analyzer == "ruff":
+            selected["analyzer_finding"] = {
+                "analyzer": analyzer, "analyzer_version": self.record["ruff"]["scanner_version"],
+                "result_id": fingerprint, "rule_id": selected["rule_id"], "path": selected["path"].as_posix(),
+                "start_line": selected["start_line"], "end_line": selected["end_line"],
+                "description": selected["description"], "commit_sha": revision,
+                "report_sha256": hashlib.sha256(json.dumps(self.record, sort_keys=True).encode()).hexdigest(),
+            }
+        return provenance, selected
+
 
 
 class ContextBuilder:
@@ -176,20 +187,27 @@ class ContextBuilder:
             provenance, finding = selection
             revision = provenance["commit_sha"]
             path = (scan_prefix / finding["path"]).as_posix()
-            scan_finding = {
-                "rule_id": finding["rule_id"],
-                "analyzer": finding["analyzer"],
-                "start": finding["start"],
-                "end": finding["end"],
-                "path": path,
-                "fingerprint": finding["fingerprint"],
-                "scan_root": scan_prefix.as_posix(),
-                "provenance": {
-                    key: provenance[key]
-                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
-                    if key in provenance
-                },
-            }
+            if "analyzer_finding" in finding:
+                finding = dict(finding)
+                analyzer_finding = finding.pop("analyzer_finding")
+                analyzer_finding = {**analyzer_finding, "path": path}
+                finding["origin"] = "analyzer"
+            else:
+                scan_finding = {
+                    "rule_id": finding["rule_id"],
+                    "analyzer": finding["analyzer"],
+                    "start": finding["start"],
+                    "end": finding["end"],
+                    "path": path,
+                    "fingerprint": finding["fingerprint"],
+                    "scan_root": scan_prefix.as_posix(),
+                    "provenance": {
+                        key: provenance[key]
+                        for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
+                        if key in provenance
+                    },
+                }
+                finding = {key: value for key, value in finding.items() if key not in {"analyzer", "start", "end"}}
         else:
             revision, finding = "HEAD", self._manual_finding(args)
             path = finding["path"].as_posix()
