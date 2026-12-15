@@ -4,4 +4,4 @@ import hashlib
 
 
 def artifact_digest(payload: bytes) -> str:
-    return hashlib.md5(payload).hexdigest()
+    return hashlib.sha256(payload).hexdigest()
