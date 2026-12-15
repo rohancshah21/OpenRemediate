@@ -5,7 +5,7 @@ from tempfile import NamedTemporaryFile
 
 from .proposal import SavedProposal
 from .validation import ValidationService
-from .verification import semgrep_verdict
+from .verification import verification_verdict
 
 
 MAX_BUNDLE_BYTES = 1024 * 1024
@@ -95,6 +95,6 @@ class ValidationBundle:
                 }
                 for side in report["checks"]
             }
-        report["verification"] = semgrep_verdict(report, check_required=recorded_check is not None)
+        report["verification"] = verification_verdict(report, check_required=recorded_check is not None)
         report["recorded_verification"] = self.recorded_verification
         return report, code

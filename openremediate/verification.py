@@ -1,10 +1,13 @@
-def semgrep_verdict(report, *, check_required):
+def verification_verdict(report, *, check_required):
     """Evaluate scanner and behavior evidence independently of the CLI exit code."""
+    scanner = report["scanner"]
+    if "imported_analyzer" in scanner:
+        return {"status": "unavailable", "reasons": [scanner["reason"]]}
+
     reasons = []
     if report["patch_application"]["status"] != "applied":
         reasons.append("The patch did not apply.")
 
-    scanner = report["scanner"]
     if scanner["status"] != "completed":
         reasons.append(f"The Semgrep rescan was {scanner['status']}.")
     else:

@@ -3,6 +3,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from .repository import GitRepository
+from .sarif import SarifReport
 
 
 MAX_REPORT_BYTES = 8 * 1024 * 1024
@@ -80,6 +81,9 @@ class ContextBuilder:
         mode = parser.add_mutually_exclusive_group(required=True)
         mode.add_argument("--report", type=Path, help="Existing v2 scan report")
         mode.add_argument("--file", help="Repository-relative file path")
+        mode.add_argument("--sarif", type=Path, help="SARIF 2.1.0 analyzer report")
+        parser.add_argument("--result-id", help="SARIF result GUID or zero-based RUN:RESULT")
+        parser.add_argument("--revision", help="Full Git commit SHA scanned by the SARIF analyzer")
         parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
 
@@ -133,8 +137,27 @@ class ContextBuilder:
         repository = GitRepository(root, env=self.env)
         scan_prefix = self.target.relative_to(root)
 
-        scan_finding = None
-        if args.report is not None:
+        scan_finding = analyzer_finding = None
+        sarif = getattr(args, "sarif", None)
+        if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
+            raise ValueError("--revision and --result-id require --sarif.")
+        if sarif is not None:
+            if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
+                raise ValueError("--sarif takes its source location and message from the selected result.")
+            revision = args.revision
+            analyzer_finding = SarifReport.read(sarif, max_bytes=MAX_REPORT_BYTES).select(
+                args.result_id, revision, root,
+            )
+            path = relative_path(analyzer_finding["path"]).as_posix()
+            analyzer_finding["analyzer"] = bounded_text(analyzer_finding["analyzer"], "Analyzer name", 80)
+            analyzer_finding["rule_id"] = bounded_text(analyzer_finding["rule_id"], "Rule ID", 512)
+            analyzer_finding["description"] = bounded_text(analyzer_finding["description"], "Finding message", 4000)
+            if analyzer_finding["analyzer_version"] is not None:
+                bounded_text(analyzer_finding["analyzer_version"], "Analyzer version", 128)
+            finding = {
+                **analyzer_finding, "origin": "sarif", "fingerprint": None,
+            }
+        elif args.report is not None:
             if any(value is not None for value in (args.start_line, args.end_line, args.description)):
                 raise ValueError("Line range and description are only accepted with --file.")
             if selection is None:
@@ -182,6 +205,7 @@ class ContextBuilder:
             "revision": revision,
             "finding": {**finding, "path": path},
             "scan_finding": scan_finding,
+            **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
             "excerpts": excerpt,
             "excerpt_truncated": last < min(len(lines), end + PADDING),
         }

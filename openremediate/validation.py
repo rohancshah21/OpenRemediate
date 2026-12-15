@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from .repository import GitRepository
 from .rescan import FindingRescan
-from .verification import semgrep_verdict
+from .verification import verification_verdict
 
 
 MAX_CHECK_OUTPUT_BYTES = 4096
@@ -88,7 +88,12 @@ class ValidationService:
     def validate(self, proposal, command):
         revision = proposal.base_commit
         diff = proposal.diff
-        scan_finding = proposal.record.get("scan_finding")
+        analyzer_finding = proposal.record.get("analyzer_finding")
+        if analyzer_finding is not None and (
+            analyzer_finding["commit_sha"] != revision or analyzer_finding["path"] != diff.path
+        ):
+            raise ValueError("Imported analyzer finding must match the proposal's base commit and file.")
+        scan_finding = proposal.record.get("scan_finding") if analyzer_finding is None else None
         source = GitRepository(self.checkout, env=self.env, timeout=60).root()
         repository = GitRepository(source, env=self.env, timeout=60)
         resolved = repository.run("rev-parse", "--verify", f"{revision}^{{commit}}")
@@ -110,10 +115,17 @@ class ValidationService:
                     "--literal-pathspecs", "diff", "--cached", "--unified=0",
                     "--no-ext-diff", "--no-textconv", "--no-renames", "--", diff.path,
                 )
-            scanner = self.rescan.run(
-                base.path if base else None, patched.path if applied else None, scan_finding,
-                proposal.record.get("finding_origin"), diff.path, revision, actual_diff,
-            )
+            if analyzer_finding is not None:
+                scanner = {
+                    "status": "skipped",
+                    "imported_analyzer": analyzer_finding["analyzer"],
+                    "reason": f"No rerun is configured for the imported {analyzer_finding['analyzer']} finding.",
+                }
+            else:
+                scanner = self.rescan.run(
+                    base.path if base else None, patched.path if applied else None, scan_finding,
+                    proposal.record.get("finding_origin"), diff.path, revision, actual_diff,
+                )
             if check is None:
                 before = after = check_result("omitted", reason="No behavior check was supplied.")
             else:
@@ -131,8 +143,9 @@ class ValidationService:
             "patch_application": application,
             "scanner": scanner,
             "check_command": command,
+            **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
             "checks": {"base": before, "patched": after},
         }
-        report["verification"] = semgrep_verdict(report, check_required=check is not None)
+        report["verification"] = verification_verdict(report, check_required=check is not None)
         success = application["status"] == "applied" and after["status"] in {"passed", "omitted"}
         return report, 0 if success else 1

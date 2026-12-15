@@ -29,6 +29,7 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
 | `publish <bundle.json>` | Preview a patch and open an approved draft GitHub PR from your fork. |
 
 - **Select an issue.** Pass `--report scan.json --fingerprint SHA256` to `context` for a scanner finding. For a contributor report, pass `--file`, `--start-line`, `--end-line`, and `--description`.
+- **Import a SARIF finding.** Run Ruff with `ruff check --output-format sarif . > report.sarif` on a pinned checkout, then use `openremediate context . --sarif report.sarif --revision <commit-sha> --result-id 0:0`. IDs are zero-based `run:result` indexes or a result GUID. The selected result must identify one file inside the checkout. Save the context and use the same proposal, validation, and replay commands. Imported results show analyzer verification as `unavailable` when no rerun is configured.
 - **Propose and validate a local patch.** Start [Ollama](https://ollama.com/download), then try the bundled SQLite example:
 
   ```sh

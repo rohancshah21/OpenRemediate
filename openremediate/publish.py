@@ -219,7 +219,8 @@ class BundlePublisher:
             if position in scanner:
                 lines.append(f"- Scanner finding ({position}) `{status(scanner[position])}`")
         verification = bundle.recorded_verification
-        lines.append(f"- Semgrep verification `{status(verification)}`")
+        label = "Analyzer" if "imported_analyzer" in scanner else "Semgrep"
+        lines.append(f"- {label} verification `{status(verification)}`")
         if verification["reasons"]:
             lines.extend(("", "```text"))
             lines.extend(
