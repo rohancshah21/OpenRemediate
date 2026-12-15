@@ -8,7 +8,9 @@ from .bundle import ValidationBundle
 from .context import ContextBuilder, ScanReport
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .repository import GitRepository
+from .rescan import SCAN_ERRORS
 from .scanner import SemgrepScanner
+from .source_profile import PUBLIC_PROFILE, RULE_REVISION, SOURCE_LANGUAGES
 from .validation import ValidationService
 
 
@@ -68,11 +70,40 @@ class PublicScan:
         source = PublicGitSource(args.url, args.ref)
         with TemporaryDirectory(prefix="openremediate-remote-scan-") as directory:
             repository, revision = source.fetch(Path(directory).resolve())
-            report = SemgrepScanner(repository.path, env=repository.env).scan()
-            if report["provenance"]["commit_sha"] != revision:
-                raise ValueError("Scan checkout does not match the pinned revision.")
-        report["source"] = {"url": source.url, "ref": source.ref}
-        return report, 0
+            tracked = sorted(filter(None, repository.output("ls-files", "-z").split("\0")))
+            eligible = {path for path in tracked if Path(path).suffix.lower() in SOURCE_LANGUAGES}
+            scanner = {"analyzer": "semgrep", "configuration": PUBLIC_PROFILE, "rules_revision": RULE_REVISION}
+            report = {
+                "schema_version": 2, "source": {"url": source.url, "ref": source.ref},
+                "provenance": {"commit_sha": revision, "working_tree": "clean", "source_profile": PUBLIC_PROFILE},
+                "findings": [],
+            }
+            status = "unsupported"
+            scanned = []
+            code = 0
+            if eligible:
+                try:
+                    provenance, findings = SemgrepScanner(
+                        repository.path, env=repository.env, profile=PUBLIC_PROFILE,
+                    ).scan_files()
+                    scanned = provenance.pop("files_scanned", [])
+                    report["provenance"].update(provenance)
+                    report["findings"] = findings
+                    status = "completed" if scanned else "skipped"
+                except SCAN_ERRORS as error:
+                    scanner["diagnostic"] = str(error)
+                    status, code = "failed", 2
+            scanned_set = set(scanned)
+            scanner.update(
+                status=status, files_scanned=scanned,
+                skipped_scope=[
+                    {"path": path, "reason": "not_scanned" if path in eligible else "unsupported_file"}
+                    for path in tracked if path not in scanned_set
+                ],
+            )
+            report["scanner"] = scanner
+        return report, code
+
 
 
 class PublicIssueRun:

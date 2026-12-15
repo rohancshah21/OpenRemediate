@@ -2,10 +2,12 @@ import hashlib
 import json
 import os
 import subprocess
+from contextlib import contextmanager
 from importlib.resources import as_file, files
 from pathlib import PurePosixPath
 
 from .repository import GitRepository
+from .source_profile import PublicSourceProfile
 
 
 def finding_fingerprint(rule_id, path, start, end):
@@ -38,9 +40,10 @@ def scan_relative_path(value, target):
 class SemgrepScanner:
     """Run the bundled rules against one source directory."""
 
-    def __init__(self, target, *, env=None):
+    def __init__(self, target, *, env=None, profile=None):
         self.target = target
         self.env = env
+        self.profile = profile
 
     def version(self):
         result = subprocess.run(
@@ -52,15 +55,24 @@ class SemgrepScanner:
             raise ValueError(result.stderr.strip() or "Could not determine the Semgrep version.")
         return result.stdout.strip()
 
+    @contextmanager
+    def _configs(self):
+        with as_file(files("openremediate").joinpath("rules.yml")) as bundled:
+            if self.profile is None:
+                yield [bundled], hashlib.sha256(bundled.read_bytes()).hexdigest()
+            else:
+                with PublicSourceProfile().configs(bundled) as configs:
+                    yield configs
+
     def scan_files(self, *, expected=None, required_path=None, include_suppressed=False):
         target = self.target
-        with as_file(files("openremediate").joinpath("rules.yml")) as rules:
-            ruleset_sha256 = hashlib.sha256(rules.read_bytes()).hexdigest()
+        with self._configs() as (configs, ruleset_sha256):
             if expected and ruleset_sha256 != expected["ruleset_sha256"]:
-                raise ValueError("The bundled ruleset digest differs from the original scan.")
+                raise ValueError("The ruleset digest differs from the original scan.")
             result = subprocess.run(
                 [
-                    "semgrep", "scan", "--config", str(rules), "--json",
+                    "semgrep", "scan", "--json",
+                    *(item for config in configs for item in ("--config", str(config))),
                     "--strict", "--metrics=off", "--disable-version-check",
                     "--no-rewrite-rule-ids",
                     *(["--disable-nosem"] if include_suppressed else []), "--", ".",
@@ -79,16 +91,15 @@ class SemgrepScanner:
             raise ValueError("Semgrep reported scan errors: " + json.dumps(report["errors"]))
         if expected and report["version"] != expected["scanner_version"]:
             raise ValueError("Semgrep reported a different version from the original scan.")
-        if required_path is not None and not any(
-            scan_relative_path(path, target).as_posix() == required_path
-            for path in report["paths"]["scanned"]
-        ):
+        scanned = sorted({scan_relative_path(path, target).as_posix() for path in report["paths"]["scanned"]})
+        if required_path is not None and required_path not in scanned:
             raise ValueError(f"Semgrep did not scan the finding's file: {required_path}")
         findings = [normalize_finding(finding, target) for finding in report["results"]]
         findings.sort(key=lambda entry: (entry["path"], entry["start"]["offset"], entry["fingerprint"]))
         return {
             "scanner_version": report["version"],
             "ruleset_sha256": ruleset_sha256,
+            **({"files_scanned": scanned} if self.profile else {}),
         }, findings
 
     def scan(self):

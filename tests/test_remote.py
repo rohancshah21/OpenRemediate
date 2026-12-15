@@ -113,7 +113,7 @@ class PublicIssueTest(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def test_scan_url_returns_empty_report_and_rejects_missing_selection(self):
-        scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64}
+        scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["greeting.js"]}
         with (
             self.local_transport(),
             patch("openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner, [])),
@@ -123,6 +123,8 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(code, 0, error)
             report = json.loads(output)
             self.assertEqual(report["findings"], [])
+            self.assertEqual(report["scanner"]["status"], "completed")
+            self.assertEqual(report["scanner"]["files_scanned"], ["greeting.js"])
             self.assertEqual(report["provenance"]["commit_sha"], self.original)
             self.assertEqual(report["source"], {"url": PUBLIC_URL, "ref": "refs/tags/original"})
             report_path = self.workspace / "scan.json"
@@ -141,6 +143,28 @@ class PublicIssueTest(unittest.TestCase):
                 self.assertIn(expected, error)
             provider.assert_not_called()
             self.assertFalse(self.output.exists())
+
+    def test_scan_url_distinguishes_failure_and_unsupported_scope(self):
+        with self.local_transport(), patch(
+            "openremediate.scanner.SemgrepScanner.scan_files", side_effect=ValueError("fixture failure"),
+        ) as scanner:
+            code, output, _ = invoke("scan-url", PUBLIC_URL)
+            self.assertEqual(code, 2)
+            report = json.loads(output)
+            self.assertEqual(report["scanner"]["status"], "failed")
+            self.assertIn("fixture failure", report["scanner"]["diagnostic"])
+
+            self.git("rm", "greeting.js")
+            (self.source / "main.rs").write_text("fn main() {}\n")
+            self.git("add", "main.rs")
+            self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                     "commit", "-qm", "Rust only")
+            code, output, error = invoke("scan-url", PUBLIC_URL)
+            self.assertEqual(code, 0, error)
+            report = json.loads(output)
+            self.assertEqual(report["scanner"]["status"], "unsupported")
+            self.assertEqual(report["scanner"]["skipped_scope"], [{"path": "main.rs", "reason": "unsupported_file"}])
+            self.assertEqual(scanner.call_count, 1)
 
     def test_scan_report_selection_fetches_the_recorded_commit(self):
         fingerprint = "a" * 64
