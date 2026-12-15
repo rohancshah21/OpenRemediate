@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,7 @@ class PublicIssueRun:
         parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
         parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
+        parser.add_argument("--check", nargs=argparse.REMAINDER, help="Trusted behavior check executable and arguments")
 
     @staticmethod
     def _select_source(args):
@@ -144,6 +146,8 @@ class PublicIssueRun:
         return PublicGitSource(args.url, selection[0]["commit_sha"]), recorded["ref"], selection
 
     def run(self, args):
+        if args.check == []:
+            raise ValueError("--check requires an executable and optional arguments.")
         source, requested_ref, selection = self._select_source(args)
         output = args.output_dir.resolve()
         if os.path.lexists(args.output_dir):
@@ -170,7 +174,7 @@ class PublicIssueRun:
             if record["manual_review"] is not None:
                 return {**report, "status": "manual_review", "reason": record["manual_review"]}, 0
 
-            validation, code = ValidationService(repository.path).validate(proposal, None)
+            validation, code = ValidationService(repository.path).validate(proposal, args.check)
             bundle_path = output / "validation-bundle.json"
             ValidationBundle.from_validation(proposal, validation).write(bundle_path)
             return {

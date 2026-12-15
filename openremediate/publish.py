@@ -195,6 +195,7 @@ class BundlePublisher:
         parser.add_argument("bundle", type=Path, help="Saved validation bundle")
         parser.add_argument("--repo", help="GitHub OWNER/REPO for a bundle without a source URL")
         parser.add_argument("--base", help="Upstream target branch (default: repository default branch)")
+        parser.add_argument("--same-repo", action="store_true", help="Push a review branch to a repository you can write to")
 
     @staticmethod
     def body(bundle, marker):
@@ -218,6 +219,20 @@ class BundlePublisher:
             lines.append(f"- Behavior check ({position}) `{status(validation['checks'][position])}`")
             if position in scanner:
                 lines.append(f"- Scanner finding ({position}) `{status(scanner[position])}`")
+        profile = scanner.get("source_profile")
+        if profile:
+            def literal(value):
+                return json.dumps(value).replace("`", "\\u0060")
+            lines.extend([
+                f"- Source scanner version `{literal(profile['scanner_version'])}`",
+                f"- Upstream rules revision `{literal(profile['rules_revision'])}`",
+                f"- Combined ruleset SHA-256 `{literal(profile['ruleset_sha256'])}`",
+            ])
+            if scanner["new_findings"] is not None:
+                lines.append(f"- New findings in the checked scope: {len(scanner['new_findings'])}")
+        if validation.get("check_command"):
+            command = json.dumps(validation["check_command"]).replace("`", "\\u0060")
+            lines.extend(["", "Recorded replay command arguments", "", "```json", command, "```", ""])
         verification = bundle.recorded_verification
         label = "Analyzer" if "imported_analyzer" in scanner else "Semgrep"
         lines.append(f"- {label} verification `{status(verification)}`")
@@ -231,8 +246,8 @@ class BundlePublisher:
         return "\n".join([*lines, "", marker])
 
     @staticmethod
-    def approve(upstream, base, fork_name, branch, title, body, validation, diff):
-        print(f"Target: {upstream}:{base}\nFork: {fork_name}:{branch}\nTitle: {title}\n", file=sys.stderr)
+    def approve(upstream, base, destination, branch, title, body, validation, diff):
+        print(f"Target: {upstream}:{base}\nPush branch: {destination}:{branch}\nTitle: {title}\n", file=sys.stderr)
         print(body, file=sys.stderr)
         print("\nSaved validation report:\n" + json.dumps(validation, indent=2), file=sys.stderr)
         visible = re.sub(
@@ -240,7 +255,7 @@ class BundlePublisher:
             lambda match: ascii(match[0])[1:-1], diff,
         )
         print("\nDiff to publish:\n" + visible, file=sys.stderr, end="")
-        print("\nType publish to create the fork if needed, push the branch, and open a draft pull request: ", file=sys.stderr, end="", flush=True)
+        print("\nType publish to push the branch and open a draft pull request: ", file=sys.stderr, end="", flush=True)
         try:
             return input().strip() == "publish"
         except EOFError:
@@ -254,7 +269,10 @@ class BundlePublisher:
         actor = self.github.api("user")
         login = actor["login"]
         fork_name = repository_name(f"{login}/{upstream['name']}")
-        if fork_name.lower() == target.lower():
+        if args.same_repo:
+            if not upstream.get("permissions", {}).get("push"):
+                raise ValueError("--same-repo requires write access to the target repository.")
+        elif fork_name.lower() == target.lower():
             raise ValueError("Publishing requires an upstream repository you can fork into your GitHub account.")
         base = args.base if args.base is not None else upstream["default_branch"]
         if not base:
@@ -263,7 +281,8 @@ class BundlePublisher:
             [target.lower(), base, proposal.base_commit, proposal.diff.digest()],
         ).encode()).hexdigest()
         branch = f"openremediate/{identity[:24]}"
-        head = f"{login}:{branch}"
+        destination = target if args.same_repo else fork_name
+        head = f"{destination.split('/')[0]}:{branch}"
         marker = f"<!-- openremediate:{identity} -->"
         existing = self.github.open_pr(target, base, head, marker)
         if existing:
@@ -275,7 +294,7 @@ class BundlePublisher:
             checkout = PublishBranch(Path(directory).resolve(), login, actor["id"])
             diff = checkout.prepare(target, proposal)
             if not self.approve(
-                target, base, fork_name, branch, title, body, bundle.record["validation"], diff,
+                target, base, destination, branch, title, body, bundle.record["validation"], diff,
             ):
                 return {"status": "cancelled"}, 1
 
@@ -284,8 +303,9 @@ class BundlePublisher:
                 comparison = self.github.api(f"repos/{target}/compare/{proposal.base_commit}...{tip}")
                 if comparison["merge_base_commit"]["sha"] != proposal.base_commit:
                     raise ValueError("The recorded base commit is not an ancestor of the upstream target branch.")
-            fork = self.github.ensure_fork(upstream, fork_name)
-            checkout.push(target, repository_name(fork["full_name"]), branch, proposal.base_commit, title)
+            if not args.same_repo:
+                destination = repository_name(self.github.ensure_fork(upstream, fork_name)["full_name"])
+            checkout.push(target, destination, branch, proposal.base_commit, title)
             try:
                 pull = self.github.api(f"repos/{target}/pulls", payload={
                     "title": title, "body": body, "head": head, "base": base, "draft": True,

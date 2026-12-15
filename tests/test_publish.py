@@ -122,7 +122,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(code, 0, review)
         self.assertEqual(json.loads(output), {"status": "published", "url": PULL_URL, "draft": True})
         self.assertIn(f"Target: {TARGET}:main", review)
-        self.assertIn(f"Fork: {FORK}:openremediate/", review)
+        self.assertIn(f"Push branch: {FORK}:openremediate/", review)
         self.assertIn("Saved validation report:", review)
         self.assertIn("-export const greeting = 'hello';", review)
         self.assertIn("+export const greeting = 'Welcome!';", review)

@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 from .context import relative_path
 from .scanner import SemgrepScanner
+from .source_profile import PUBLIC_PROFILE, RULE_REVISION
 
 
 HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
@@ -85,11 +86,14 @@ class FindingRescan:
         target = (checkout / prefix).resolve()
         if not target.is_relative_to(checkout.resolve()):
             raise ValueError("Recorded scan directory is outside the disposable checkout.")
-        scanner = SemgrepScanner(target, env=self.env)
-        _, findings = scanner.scan_files(
+        profile = finding["provenance"].get("source_profile")
+        if profile not in {None, PUBLIC_PROFILE}:
+            raise ValueError("Recorded Semgrep profile is not installed in this CLI.")
+        scanner = SemgrepScanner(target, env=self.env, profile=profile)
+        evidence, findings = scanner.scan_files(
             expected=finding["provenance"], required_path=file, include_suppressed=True,
         )
-        return findings
+        return findings, evidence.get("files_scanned")
 
     @staticmethod
     def finding_outcome(matches):
@@ -115,9 +119,9 @@ class FindingRescan:
             return {"status": "failed", "diagnostic": str(error), "suppression_added": suppression_added}
 
         original = None
-        base_findings = patched_findings = None
+        base_findings = patched_findings = base_files = patched_files = None
         try:
-            base_findings = self._scan_checkout(base, prefix, file, finding)
+            base_findings, base_files = self._scan_checkout(base, prefix, file, finding)
             original = next((
                 item for item in base_findings if item["fingerprint"] == finding["fingerprint"]
             ), None)
@@ -129,7 +133,7 @@ class FindingRescan:
             after = {"status": "skipped", "reason": "Patch application failed."}
         else:
             try:
-                patched_findings = self._scan_checkout(patched, prefix, file, finding)
+                patched_findings, patched_files = self._scan_checkout(patched, prefix, file, finding)
                 if original is None:
                     after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
                 else:
@@ -149,7 +153,12 @@ class FindingRescan:
             "patched": after,
             "new_findings": (
                 new_findings(base_findings, patched_findings, file, patch)
-                if base_findings is not None and patched_findings is not None else None
+                if base_findings is not None and patched_findings is not None and base_files == patched_files else None
             ),
             "suppression_added": suppression_added,
+            **({"source_profile": {
+                "name": PUBLIC_PROFILE, "rules_revision": RULE_REVISION,
+                **{key: finding["provenance"][key] for key in ("scanner_version", "ruleset_sha256")},
+                "files_scanned": {"base": base_files, "patched": patched_files},
+            }} if finding["provenance"].get("source_profile") == PUBLIC_PROFILE else {}),
         }
