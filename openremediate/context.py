@@ -58,7 +58,13 @@ class ScanReport:
         if len(matches) != 1:
             raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
         finding = matches[0]
+        analyzer = finding.get("analyzer", "semgrep")
+        if analyzer != "semgrep":
+            raise ValueError("The selected finding does not support source proposals.")
         return provenance, {
+            "analyzer": analyzer,
+            "start": finding["start"],
+            "end": finding["end"],
             "origin": "scanner",
             "fingerprint": fingerprint,
             "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
@@ -172,12 +178,15 @@ class ContextBuilder:
             path = (scan_prefix / finding["path"]).as_posix()
             scan_finding = {
                 "rule_id": finding["rule_id"],
+                "analyzer": finding["analyzer"],
+                "start": finding["start"],
+                "end": finding["end"],
                 "path": path,
                 "fingerprint": finding["fingerprint"],
                 "scan_root": scan_prefix.as_posix(),
                 "provenance": {
                     key: provenance[key]
-                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256")
+                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
                     if key in provenance
                 },
             }

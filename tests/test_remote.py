@@ -169,7 +169,7 @@ class PublicIssueTest(unittest.TestCase):
     def test_scan_report_selection_fetches_the_recorded_commit(self):
         fingerprint = "a" * 64
         finding = {
-            "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.js",
+            "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.js", "analyzer": "semgrep",
             "start": {"line": 1}, "end": {"line": 1}, "message": "Update the original greeting.",
         }
         report_path = self.workspace / "scan.json"
@@ -199,6 +199,11 @@ class PublicIssueTest(unittest.TestCase):
         result = json.loads(output)
         self.assertEqual(result["base_commit"], self.original)
         bundle = json.loads(Path(result["bundle"]).read_text())
-        self.assertEqual(bundle["proposal"]["scan_finding"]["fingerprint"], fingerprint)
+        recorded = bundle["proposal"]["scan_finding"]
+        self.assertEqual(recorded["fingerprint"], fingerprint)
+        self.assertEqual(recorded["analyzer"], "semgrep")
+        self.assertEqual(recorded["provenance"]["commit_sha"], self.original)
+        self.assertEqual(recorded["start"]["line"], 1)
+        self.assertEqual(provider.call_args.args[0]["rule_id"], "fixture-rule")
         scanner = bundle["validation"]["scanner"]
         self.assertEqual((scanner["base"]["status"], scanner["patched"]["status"]), ("present", "absent"))

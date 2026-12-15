@@ -88,7 +88,7 @@ class PublicScan:
                     ).scan_files()
                     scanned = provenance.pop("files_scanned", [])
                     report["provenance"].update(provenance)
-                    report["findings"] = findings
+                    report["findings"] = [{**item, "analyzer": "semgrep"} for item in findings]
                     status = "completed" if scanned else "skipped"
                 except SCAN_ERRORS as error:
                     scanner["diagnostic"] = str(error)

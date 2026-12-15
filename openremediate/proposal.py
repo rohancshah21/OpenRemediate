@@ -296,7 +296,7 @@ class ProposalGenerator:
             "excerpts": lines,
             **(
                 {"analyzer": finding["analyzer"], "rule_id": finding["rule_id"]}
-                if "analyzer_finding" in record else {}
+                if finding.get("analyzer") is not None else {}
             ),
         }, record
 
