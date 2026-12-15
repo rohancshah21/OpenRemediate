@@ -2,6 +2,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
+from .mypy_report import MypyReport
 from .repository import GitRepository
 from .sarif import SarifReport
 
@@ -82,8 +83,9 @@ class ContextBuilder:
         mode.add_argument("--report", type=Path, help="Existing v2 scan report")
         mode.add_argument("--file", help="Repository-relative file path")
         mode.add_argument("--sarif", type=Path, help="SARIF 2.1.0 analyzer report")
-        parser.add_argument("--result-id", help="SARIF result GUID or zero-based RUN:RESULT")
-        parser.add_argument("--revision", help="Full Git commit SHA scanned by the SARIF analyzer")
+        mode.add_argument("--mypy-report", type=Path, help="mypy newline-delimited JSON report")
+        parser.add_argument("--result-id", help="SARIF result GUID or RUN:RESULT, or a zero-based mypy diagnostic index")
+        parser.add_argument("--revision", help="Full Git commit SHA scanned by the analyzer")
         parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
 
@@ -139,13 +141,16 @@ class ContextBuilder:
 
         scan_finding = analyzer_finding = None
         sarif = getattr(args, "sarif", None)
-        if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
-            raise ValueError("--revision and --result-id require --sarif.")
-        if sarif is not None:
+        mypy = getattr(args, "mypy_report", None)
+        imported_report = sarif if sarif is not None else mypy
+        if imported_report is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
+            raise ValueError("--revision and --result-id require --sarif or --mypy-report.")
+        if imported_report is not None:
             if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
-                raise ValueError("--sarif takes its source location and message from the selected result.")
+                raise ValueError("Analyzer intake takes its source location and message from the selected result.")
             revision = args.revision
-            analyzer_finding = SarifReport.read(sarif, max_bytes=MAX_REPORT_BYTES).select(
+            reader = SarifReport if sarif is not None else MypyReport
+            analyzer_finding = reader.read(imported_report, max_bytes=MAX_REPORT_BYTES).select(
                 args.result_id, revision, root,
             )
             path = relative_path(analyzer_finding["path"]).as_posix()
@@ -155,7 +160,7 @@ class ContextBuilder:
             if analyzer_finding["analyzer_version"] is not None:
                 bounded_text(analyzer_finding["analyzer_version"], "Analyzer version", 128)
             finding = {
-                **analyzer_finding, "origin": "sarif", "fingerprint": None,
+                **analyzer_finding, "origin": "sarif" if sarif is not None else "analyzer", "fingerprint": None,
             }
         elif args.report is not None:
             if any(value is not None for value in (args.start_line, args.end_line, args.description)):

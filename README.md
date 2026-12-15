@@ -30,7 +30,21 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
 
 - **Select an issue.** Pass `--report scan.json --fingerprint SHA256` to `context` for a scanner finding. For a contributor report, pass `--file`, `--start-line`, `--end-line`, and `--description`.
 - **Import a SARIF finding.** Run Ruff with `ruff check --output-format sarif . > report.sarif` on a pinned checkout, then use `openremediate context . --sarif report.sarif --revision <commit-sha> --result-id 0:0`. IDs are zero-based `run:result` indexes or a result GUID. The selected result must identify one file inside the checkout. Save the context and use the same proposal, validation, and replay commands.
-- **Verify an imported Ruff unused import.** Install Ruff with `python -m pip install ruff==0.17.7` and run `openremediate validate . proposal.json --bundle bundle.json --verify-ruff`. The pinned profile checks F401 in the selected Python file on both checkouts, targets Python 3.11, and ignores checkout configuration and inline suppressions. The bundle records the recipe for automatic replay with the same Ruff version on `PATH`. A missing or mismatched Ruff reports a failed rescan and an `unverified` verdict. Other imported findings and bundles saved without a Ruff recipe report analyzer verification as `unavailable`.
+- **Verify an imported Ruff unused import.** Install `ruff==0.17.7` and pass `--verify-analyzer ruff` (or `--verify-ruff`) to `validate`. The pinned profile checks F401 in the selected Python file on both checkouts, targets Python 3.11, and ignores checkout configuration and inline suppressions.
+- **Verify a mypy return-type fix.** Install `mypy==1.18.2` and run the commands below from the repository root with the fixture committed. The first command exits 1 because it found the intentional return-type error. The pinned rerun type-checks only the selected file with bundled stubs, and a `verified` result requires the behavior check to pass. A patch that adds `# type: ignore` yields `unverified`.
+
+  ```sh
+  artifacts=$(mktemp -d)
+  mypy --config-file= --output=json tests/fixtures/mypy_return.py > "$artifacts/mypy.jsonl"
+  openremediate context . --mypy-report "$artifacts/mypy.jsonl" \
+    --revision "$(git rev-parse HEAD)" --result-id 0 > "$artifacts/context.json"
+  openremediate propose "$artifacts/context.json" --provider ollama \
+    --model qwen2.5-coder:7b > "$artifacts/proposal.json"
+  openremediate validate . "$artifacts/proposal.json" --verify-analyzer mypy \
+    --bundle "$artifacts/bundle.json" --check python3 -c \
+    'import runpy; assert runpy.run_path("tests/fixtures/mypy_return.py")["greeting"]() == "42"'
+  openremediate replay . "$artifacts/bundle.json" --run-check
+  ```
 - **Propose and validate a local patch.** Start [Ollama](https://ollama.com/download), then try the bundled SQLite example:
 
   ```sh
@@ -44,7 +58,7 @@ The bundled Semgrep rule flags one formatted SQLite query in `examples/formatted
   ```
 
 - **Start from a public URL.** Use `scan-url <url> --ref <revision>` to save and review a report. Then run `from-url` with the same URL, `--report`, and `--fingerprint`. For a contributor report, use the file, line range, and description flags instead. Supply `--provider ollama --model qwen2.5-coder:7b --output-dir <new-directory>` to generate artifacts.
-- **Check and replay a saved patch.** Add `--check <command> [args...]` to `validate` for a trusted behavior check. `replay` works with Ollama stopped and runs the recorded check only with `--run-check`. Scanner replay uses the recorded Semgrep version and ruleset.
+- **Check and replay a saved patch.** Add `--check <command> [args...]` to `validate` for a trusted behavior check. `replay` works with Ollama stopped and runs the recorded check only with `--run-check`. Analyzer replay uses the saved recipe and requires its pinned executable on `PATH`. Imported findings without a recipe report analyzer verification as `unavailable`.
 - **Read the verification verdict.** `verified` means the pinned analyzer found the original issue on the base, confirmed it cleared after the patch, and found no new findings in scope. Any supplied behavior check must also pass on the patched checkout. Suppressions and incomplete evidence yield `unverified` with reasons. The verdict is separate from the exit code. Replay shows both fresh and recorded verdicts, with `unavailable` for the recorded verdict in older bundles. Draft PRs show the saved verdict.
 - **Publish a draft PR.** Sign in with [GitHub CLI](https://cli.github.com/) using `gh auth login`. Run `openremediate publish "$artifacts/bundle.json"`, adding `--repo OWNER/REPO` when the bundle has no GitHub URL or `--base BRANCH` when targeting a branch other than the default. Review the target, exact diff, and evidence, then type `publish` to approve. A rerun returns the same open PR URL.
 
@@ -62,4 +76,4 @@ python -m pip install 'harbor==0.28.0'
 python evals/run_benchmark.py --output-dir "$results/benchmark"
 ```
 
-The run saves `summary.json` and per-case reports. Use `python3 evals/run.py --help` to score a control or generate a fresh proposal. Each [case manifest](evals/click-help-default/case.toml) declares its fixture, check command, and expected outcomes. Run `python3 tests/verify_scanner.py` to verify scanner finding removal, line shifts, and bundle replay.
+The run saves `summary.json` and per-case reports. Use `python3 evals/run.py --help` to score a control or generate a fresh proposal. Each [case manifest](evals/click-help-default/case.toml) declares its fixture, check command, and expected outcomes. Run `python3 tests/verify_scanner.py` for the Semgrep workflow. With mypy installed, run `python3 -m unittest discover -s tests -p test_mypy.py` to check the saved-proposal workflow and replay from a second checkout without Ollama.

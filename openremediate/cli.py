@@ -5,12 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .analyzers import AnalyzerRecipes
 from .bundle import ValidationBundle
 from .context import ContextBuilder
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .publish import BundlePublisher
 from .remote import PublicIssueRun, PublicScan
-from .ruff import RuffRescan
 from .scanner import SemgrepScanner
 from .validation import ValidationService
 
@@ -77,9 +77,10 @@ class OpenRemediateCLI:
             raise ValueError(f"Bundle destination already exists: {args.bundle}")
         proposal = SavedProposal.read(args.proposal)
         recipe = None
-        if args.verify_ruff:
-            recipe = RuffRescan.recipe(proposal.record.get("analyzer_finding"), proposal.diff.path)
-        report, code = ValidationService(args.checkout).validate(proposal, args.check, ruff_recipe=recipe)
+        if args.verify_analyzer:
+            profile = AnalyzerRecipes.profile(args.verify_analyzer)
+            recipe = profile.recipe(proposal.record.get("analyzer_finding"), proposal.diff.path)
+        report, code = ValidationService(args.checkout).validate(proposal, args.check, analyzer_recipe=recipe)
         if args.bundle is not None:
             ValidationBundle.from_validation(proposal, report).write(args.bundle)
         return report, code

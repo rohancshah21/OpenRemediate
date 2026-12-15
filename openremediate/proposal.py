@@ -296,14 +296,15 @@ class ProposalGenerator:
             "excerpts": lines,
             **(
                 {"analyzer": finding["analyzer"], "rule_id": finding["rule_id"]}
-                if finding.get("origin") == "sarif" else {}
+                if "analyzer_finding" in record else {}
             ),
         }, record
 
     def generate(self, context_path):
         revision, path, context, record = self._load_context(context_path)
         origin = record["finding"].get("origin")
-        edit_lines = origin in {"scanner", "sarif"}
+        analyzer_finding = record.get("analyzer_finding")
+        edit_lines = origin == "scanner" or analyzer_finding is not None
         result = self.provider.request(context, edit_lines=edit_lines)
         change = "replacement" if edit_lines else "diff"
         if not isinstance(result, dict) or result.keys() != {"rationale", change, "manual_review"}:
@@ -328,7 +329,7 @@ class ProposalGenerator:
             "base_commit": revision,
             "finding_origin": origin,
             "scan_finding": record.get("scan_finding"),
-            **({"analyzer_finding": record["analyzer_finding"]} if origin == "sarif" else {}),
+            **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
             "path": path,
             "provider": self.provider.name,
             "model": self.provider.model,

@@ -182,8 +182,8 @@ class SarifTest(unittest.TestCase):
         self.assertEqual(removed["scanner"]["base"]["status"], "present")
         self.assertEqual(removed["scanner"]["patched"]["status"], "absent")
         self.assertEqual(removed["scanner"]["new_findings"], [])
-        self.assertEqual(removed["ruff_recipe"]["version"], RUFF_VERSION)
-        self.assertEqual(removed["ruff_recipe"]["scope"], {"kind": "file", "path": "greeting.py"})
+        self.assertEqual(removed["analyzer_recipe"]["version"], RUFF_VERSION)
+        self.assertEqual(removed["analyzer_recipe"]["scope"], {"kind": "file", "path": "greeting.py"})
 
         clone = self.root / "ruff-replay"
         subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
@@ -192,12 +192,21 @@ class SarifTest(unittest.TestCase):
             model.assert_not_called()
         self.assertEqual(code, 0, stderr)
         replay = json.loads(output)
-        for key in ("verification", "scanner", "ruff_recipe"):
+        for key in ("verification", "scanner", "analyzer_recipe"):
             self.assertEqual(replay[key], removed[key])
         self.assertEqual(replay["recorded_verification"], removed["verification"])
 
+        legacy = json.loads(bundle.read_text())
+        legacy_report = legacy["validation"]
+        legacy_report["ruff_recipe"] = legacy_report.pop("analyzer_recipe")
+        legacy_path = self.root / "legacy-ruff-bundle.json"
+        legacy_path.write_text(json.dumps(legacy))
+        code, output, stderr = invoke("replay", str(clone), str(legacy_path))
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(output)["verification"], removed["verification"])
+
         tampered = json.loads(bundle.read_text())
-        tampered["validation"]["ruff_recipe"]["configuration"].extend(["--ignore", "F401"])
+        tampered["validation"]["analyzer_recipe"]["configuration"].extend(["--ignore", "F401"])
         bundle.write_text(json.dumps(tampered))
         with patch("openremediate.ruff.RuffRescan._executable") as ruff:
             code, output, stderr = invoke("replay", str(clone), str(bundle))
@@ -223,9 +232,9 @@ class SarifTest(unittest.TestCase):
         self.assertFalse(subprocess.check_output(["git", "status", "--porcelain"], cwd=self.repo, text=True))
 
     def test_ruff_tooling_failures_preserve_patch_result(self):
-        with patch("openremediate.ruff.shutil.which", return_value=None):
+        with patch("openremediate.analyzer.shutil.which", return_value=None):
             missing = self.validate_ruff("")
-        with patch("openremediate.ruff.shutil.which", return_value=sys.executable):
+        with patch("openremediate.analyzer.shutil.which", return_value=sys.executable):
             wrong_version = self.validate_ruff("")
         self.run["tool"]["driver"]["version"] = "0.0.0"
         mismatch = self.validate_ruff("")
