@@ -95,6 +95,8 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["patch_application"]["status"], "applied")
         self.assertIsNone(report["check_command"])
+        self.assertEqual(report["verification"]["status"], "unverified")
+        self.assertIn("The Semgrep rescan was skipped.", report["verification"]["reasons"])
         self.assertEqual(report["scanner"]["status"], "skipped")
         self.assertIn("no scanner metadata", report["scanner"]["reason"])
         for check in report["checks"].values():

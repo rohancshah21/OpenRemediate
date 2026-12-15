@@ -49,7 +49,7 @@ class SemgrepScanner:
             raise ValueError(result.stderr.strip() or "Could not determine the Semgrep version.")
         return result.stdout.strip()
 
-    def scan_files(self, *, expected=None, required_path=None):
+    def scan_files(self, *, expected=None, required_path=None, include_suppressed=False):
         target = self.target
         with as_file(files("openremediate").joinpath("rules.yml")) as rules:
             ruleset_sha256 = hashlib.sha256(rules.read_bytes()).hexdigest()
@@ -59,7 +59,8 @@ class SemgrepScanner:
                 [
                     "semgrep", "scan", "--config", str(rules), "--json",
                     "--strict", "--metrics=off", "--disable-version-check",
-                    "--no-rewrite-rule-ids", "--", ".",
+                    "--no-rewrite-rule-ids",
+                    *(["--disable-nosem"] if include_suppressed else []), "--", ".",
                 ],
                 cwd=target,
                 env=self.env,

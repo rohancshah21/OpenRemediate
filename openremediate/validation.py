@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from .repository import GitRepository
 from .rescan import FindingRescan
+from .verification import semgrep_verdict
 
 
 MAX_CHECK_OUTPUT_BYTES = 4096
@@ -132,5 +133,6 @@ class ValidationService:
             "check_command": command,
             "checks": {"base": before, "patched": after},
         }
+        report["verification"] = semgrep_verdict(report, check_required=check is not None)
         success = application["status"] == "applied" and after["status"] in {"passed", "omitted"}
         return report, 0 if success else 1

@@ -1,0 +1,30 @@
+def semgrep_verdict(report, *, check_required):
+    """Evaluate scanner and behavior evidence independently of the CLI exit code."""
+    reasons = []
+    if report["patch_application"]["status"] != "applied":
+        reasons.append("The patch did not apply.")
+
+    scanner = report["scanner"]
+    if scanner["status"] != "completed":
+        reasons.append(f"The Semgrep rescan was {scanner['status']}.")
+    else:
+        if scanner["base"]["status"] != "present":
+            reasons.append("The original finding was not confirmed on the base checkout.")
+        if scanner["patched"]["status"] == "present":
+            reasons.append("The original finding persists after the patch.")
+        elif scanner["patched"]["status"] != "absent":
+            reasons.append("The rescan did not confirm that the original finding cleared.")
+        if scanner["new_findings"] is None:
+            reasons.append("The rescan could not compare findings in the checked scope.")
+        elif scanner["new_findings"]:
+            reasons.append("The patched rescan found new findings or matches it could not link to the base.")
+    if scanner.get("suppression_added"):
+        reasons.append("The patch adds a Semgrep warning suppression.")
+
+    if check_required:
+        if report["checks"]["base"]["status"] in {"error", "timed_out"}:
+            reasons.append("The required behavior check could not complete on the base checkout.")
+        if report["checks"]["patched"]["status"] != "passed":
+            reasons.append("The required behavior check did not pass on the patched checkout.")
+
+    return {"status": "unverified" if reasons else "verified", "reasons": reasons}

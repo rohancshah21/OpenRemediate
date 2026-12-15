@@ -108,10 +108,37 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     assert fixed_report["patch_application"]["status"] == "applied", fixed_report
     assert fixed_report["scanner"]["base"]["status"] == "present", fixed_report
     assert fixed_report["scanner"]["patched"]["status"] == "absent", fixed_report
+    assert fixed_report["scanner"]["new_findings"] == [], fixed_report
+    assert fixed_report["verification"] == {"status": "verified", "reasons": []}, fixed_report
 
     shifted = validate(f"@@ -3 +3,2 @@\n+    # Preserve the current query.\n {original}\n", env)
     assert shifted["scanner"]["patched"]["status"] == "present", shifted
     assert shifted["scanner"]["patched"]["matches"][0]["start"]["line"] == 4, shifted
+    assert shifted["scanner"]["new_findings"] == [], shifted
+    assert shifted["verification"]["status"] == "unverified", shifted
+    assert any("persists" in reason for reason in shifted["verification"]["reasons"]), shifted
+
+    suppressed = validate(f"@@ -3 +3 @@\n-{original}\n+{original}  # nosemgrep\n", env)
+    assert suppressed["scanner"]["patched"]["status"] == "present", suppressed
+    assert suppressed["verification"]["status"] == "unverified", suppressed
+    assert any("suppression" in reason for reason in suppressed["verification"]["reasons"]), suppressed
+
+    fixed_with_suppression = validate(f"@@ -3 +3 @@\n-{original}\n+{fixed}  # nosemgrep\n", env)
+    assert fixed_with_suppression["scanner"]["patched"]["status"] == "absent", fixed_with_suppression
+    assert fixed_with_suppression["verification"]["status"] == "unverified", fixed_with_suppression
+    assert any("suppression" in reason for reason in fixed_with_suppression["verification"]["reasons"])
+
+    added_query = original.replace("cursor.execute", "other_cursor.execute").replace("FROM items", "FROM archive")
+    new_match = validate(
+        "@@ -1,3 +1,7 @@\n+def another(connection, name):\n+    other_cursor = connection.cursor()\n"
+        f"+{added_query}\n+\n"
+        " def find_item(connection, name):\n     cursor = connection.cursor()\n"
+        f"-{original}\n+{fixed}\n", env,
+    )
+    assert new_match["scanner"]["patched"]["status"] == "absent", new_match
+    assert len(new_match["scanner"]["new_findings"]) == 1, new_match
+    assert new_match["verification"]["status"] == "unverified", new_match
+    assert any("new findings" in reason for reason in new_match["verification"]["reasons"]), new_match
 
     failure_bin = temp / "rescan-failure"
     failure_bin.mkdir()
@@ -153,14 +180,25 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     assert {item["status"] for item in preview["checks"].values()} == {"skipped"}, preview
     assert preview["patch_application"]["status"] == "applied", preview
     assert preview["scanner"]["patched"]["status"] == "absent", preview
+    assert preview["recorded_verification"]["status"] == "verified", preview
+    assert preview["verification"]["status"] == "unverified", preview
+    assert any("required behavior check" in reason for reason in preview["verification"]["reasons"]), preview
 
     replayed = read_report(replay(recipient, bundle_path, "--run-check"))
     assert replayed["patch_application"] == exported["patch_application"], replayed
     assert replayed["checks"] == exported["checks"], replayed
     assert replayed["scanner"] == exported["scanner"], replayed
+    assert replayed["verification"] == exported["verification"] == replayed["recorded_verification"], replayed
     assert replayed["checks"]["base"]["status"] == "failed", replayed
     assert replayed["checks"]["patched"]["status"] == "passed", replayed
     assert not subprocess.check_output(["git", "-C", str(recipient), "status", "--porcelain"])
+
+    legacy = temp / "legacy-bundle.json"
+    bundle["validation"].pop("verification")
+    legacy.write_text(json.dumps(bundle))
+    old = read_report(replay(recipient, legacy, "--run-check"))
+    assert old["recorded_verification"]["status"] == "unavailable", old
+    assert old["verification"]["status"] == "verified", old
 
     tampered = temp / "tampered-bundle.json"
     bundle["proposal"]["diff"] += "\n"

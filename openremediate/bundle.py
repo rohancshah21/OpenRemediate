@@ -5,6 +5,7 @@ from tempfile import NamedTemporaryFile
 
 from .proposal import SavedProposal
 from .validation import ValidationService
+from .verification import semgrep_verdict
 
 
 MAX_BUNDLE_BYTES = 1024 * 1024
@@ -74,6 +75,13 @@ class ValidationBundle:
             raise ValueError("Recorded behavior check must be an executable and an argument list.")
         return proposal, check
 
+    @property
+    def recorded_verification(self):
+        return self.record["validation"].get("verification", {
+            "status": "unavailable",
+            "reasons": ["This bundle was saved before Semgrep verification verdicts were recorded."],
+        })
+
     def replay(self, checkout, *, run_check=False):
         proposal, recorded_check = self.verify()
         report, code = ValidationService(checkout).validate(proposal, recorded_check if run_check else None)
@@ -87,4 +95,6 @@ class ValidationBundle:
                 }
                 for side in report["checks"]
             }
+        report["verification"] = semgrep_verdict(report, check_required=recorded_check is not None)
+        report["recorded_verification"] = self.recorded_verification
         return report, code

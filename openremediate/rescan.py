@@ -1,5 +1,6 @@
 import re
 import subprocess
+from collections import Counter
 from pathlib import PurePosixPath
 
 from .context import relative_path
@@ -7,6 +8,7 @@ from .scanner import SemgrepScanner
 
 
 HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
+NOSEM = re.compile(r"(?:#|//|/\*|<!--)\s*nosem(?:grep)?\b", re.IGNORECASE)
 SCAN_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
 
 
@@ -32,6 +34,38 @@ def projected_ranges(start, end, patch):
         yield cursor + offset, end + offset
 
 
+def finding_key(finding, start, end):
+    return (
+        finding["path"], finding["rule_id"], start, finding["start"]["col"], end, finding["end"]["col"],
+    )
+
+
+def new_findings(before, after, edited_file, patch):
+    """Match unchanged findings, including those shifted by insertions or deletions."""
+    edits = [(int(hunk[1]), int(hunk[2] or "1")) for hunk in HUNK.finditer(patch)]
+    remaining = Counter()
+    for item in before:
+        start, end = item["start"]["line"], item["end"]["line"]
+        if item["path"] == edited_file:
+            # A result touching rewritten lines cannot be assumed to be the same result.
+            if any(count and old <= end and start < old + count for old, count in edits):
+                continue
+            ranges = list(projected_ranges(start, end, patch))
+            if len(ranges) != 1:
+                continue
+            start, end = ranges[0]
+        remaining[finding_key(item, start, end)] += 1
+
+    added = []
+    for item in after:
+        key = finding_key(item, item["start"]["line"], item["end"]["line"])
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            added.append({field: item[field] for field in ("path", "rule_id", "start", "end", "fingerprint")})
+    return added
+
+
 def scan_scope(finding, path, revision):
     if finding["path"] != path or finding["provenance"]["commit_sha"] != revision:
         raise ValueError("Scan finding must match the proposal path and base commit.")
@@ -52,10 +86,10 @@ class FindingRescan:
         if not target.is_relative_to(checkout.resolve()):
             raise ValueError("Recorded scan directory is outside the disposable checkout.")
         scanner = SemgrepScanner(target, env=self.env)
-        _, findings = scanner.scan_files(expected=finding["provenance"], required_path=file)
-        return [
-            item for item in findings if item["path"] == file and item["rule_id"] == finding["rule_id"]
-        ]
+        _, findings = scanner.scan_files(
+            expected=finding["provenance"], required_path=file, include_suppressed=True,
+        )
+        return findings
 
     @staticmethod
     def _finding_outcome(matches):
@@ -69,17 +103,24 @@ class FindingRescan:
             reason = "Contributor-reported finding." if origin == "manual" else "Proposal has no scanner metadata."
             return {"status": "skipped", "reason": reason}
 
+        suppression_added = any(
+            line.startswith("+") and not line.startswith("+++ b/") and NOSEM.search(line[1:])
+            for line in patch.splitlines()
+        )
         try:
             prefix, file = scan_scope(finding, path, revision)
             if SemgrepScanner(base, env=self.env).version() != finding["provenance"]["scanner_version"]:
                 raise ValueError("Installed Semgrep version differs from the original scan.")
         except SCAN_ERRORS as error:
-            return {"status": "failed", "diagnostic": str(error)}
+            return {"status": "failed", "diagnostic": str(error), "suppression_added": suppression_added}
 
         original = None
+        base_findings = patched_findings = None
         try:
-            candidates = self._scan_checkout(base, prefix, file, finding)
-            original = next((item for item in candidates if item["fingerprint"] == finding["fingerprint"]), None)
+            base_findings = self._scan_checkout(base, prefix, file, finding)
+            original = next((
+                item for item in base_findings if item["fingerprint"] == finding["fingerprint"]
+            ), None)
             before = self._finding_outcome([original] if original else [])
         except SCAN_ERRORS as error:
             before = {"status": "failed", "diagnostic": str(error)}
@@ -88,17 +129,27 @@ class FindingRescan:
             after = {"status": "skipped", "reason": "Patch application failed."}
         else:
             try:
-                candidates = self._scan_checkout(patched, prefix, file, finding)
+                patched_findings = self._scan_checkout(patched, prefix, file, finding)
                 if original is None:
                     after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
                 else:
                     ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], patch))
                     after = self._finding_outcome([
-                        item for item in candidates
-                        if any(item["start"]["line"] <= end and item["end"]["line"] >= start for start, end in ranges)
+                        item for item in patched_findings
+                        if item["path"] == file and item["rule_id"] == finding["rule_id"]
+                        and any(item["start"]["line"] <= end and item["end"]["line"] >= start for start, end in ranges)
                     ])
             except SCAN_ERRORS as error:
                 after = {"status": "failed", "diagnostic": str(error)}
 
         status = "failed" if "failed" in {before["status"], after["status"]} else "completed"
-        return {"status": status, "base": before, "patched": after}
+        return {
+            "status": status,
+            "base": before,
+            "patched": after,
+            "new_findings": (
+                new_findings(base_findings, patched_findings, file, patch)
+                if base_findings is not None and patched_findings is not None else None
+            ),
+            "suppression_added": suppression_added,
+        }

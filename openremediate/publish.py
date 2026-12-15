@@ -218,6 +218,15 @@ class BundlePublisher:
             lines.append(f"- Behavior check ({position}) `{status(validation['checks'][position])}`")
             if position in scanner:
                 lines.append(f"- Scanner finding ({position}) `{status(scanner[position])}`")
+        verification = bundle.recorded_verification
+        lines.append(f"- Semgrep verification `{status(verification)}`")
+        if verification["reasons"]:
+            lines.extend(("", "```text"))
+            lines.extend(
+                json.dumps(reason, ensure_ascii=False).replace("`", "\\u0060")
+                for reason in verification["reasons"]
+            )
+            lines.append("```")
         return "\n".join([*lines, "", marker])
 
     @staticmethod

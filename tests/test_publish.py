@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from openremediate.bundle import ValidationBundle
 from openremediate.proposal import SavedProposal
-from openremediate.publish import GitHub, GitHubError
+from openremediate.publish import BundlePublisher, GitHub, GitHubError
 from openremediate.repository import GitRepository
 from openremediate.validation import ValidationService
 
@@ -86,6 +86,8 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(text, "export const greeting = 'Welcome!';")
             self.assertIn("Recorded validation evidence", payload["body"])
             self.assertIn("Behavior check (patched) `omitted`", payload["body"])
+            self.assertIn("Semgrep verification `unverified`", payload["body"])
+            self.assertIn("The Semgrep rescan was skipped.", payload["body"])
             self.assertIn("openremediate:", payload["body"])
             pull = {"html_url": PULL_URL, "draft": True, "body": payload["body"]}
             self.pulls.append(pull)
@@ -131,6 +133,12 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output), {"status": "existing", "url": PULL_URL, "draft": True})
         self.assertTrue(all(payload is None for _, _, payload in self.call_log))
+
+    def test_older_bundle_shows_unavailable_verification_in_pr(self):
+        bundle = ValidationBundle.read(self.bundle)
+        bundle.record["validation"].pop("verification")
+        body = BundlePublisher.body(bundle, "<!-- test -->")
+        self.assertIn("Semgrep verification `unavailable`", body)
 
     def test_cancelling_leaves_github_unchanged(self):
         code, output, review = self.publish("no")
