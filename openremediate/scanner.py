@@ -8,18 +8,21 @@ from pathlib import PurePosixPath
 from .repository import GitRepository
 
 
-def normalize_finding(finding, target):
-    path = scan_relative_path(finding["path"], target)
-    rule_id = finding["check_id"]
-    start, end = finding["start"], finding["end"]
-    identity = [rule_id, path.as_posix(), start, end]
-    fingerprint = hashlib.sha256(
+def finding_fingerprint(rule_id, path, start, end):
+    identity = [rule_id, path, start, end]
+    return hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+def normalize_finding(finding, target):
+    path = scan_relative_path(finding["path"], target).as_posix()
+    rule_id = finding["check_id"]
+    start, end = finding["start"], finding["end"]
     return {
-        "fingerprint": fingerprint,
+        "fingerprint": finding_fingerprint(rule_id, path, start, end),
         "rule_id": rule_id,
-        "path": path.as_posix(),
+        "path": path,
         "start": start,
         "end": end,
         "severity": finding["extra"]["severity"],

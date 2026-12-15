@@ -92,7 +92,7 @@ class FindingRescan:
         return findings
 
     @staticmethod
-    def _finding_outcome(matches):
+    def finding_outcome(matches):
         return {
             "status": "present" if matches else "absent",
             "matches": [{"start": item["start"], "end": item["end"]} for item in matches],
@@ -121,7 +121,7 @@ class FindingRescan:
             original = next((
                 item for item in base_findings if item["fingerprint"] == finding["fingerprint"]
             ), None)
-            before = self._finding_outcome([original] if original else [])
+            before = self.finding_outcome([original] if original else [])
         except SCAN_ERRORS as error:
             before = {"status": "failed", "diagnostic": str(error)}
 
@@ -134,7 +134,7 @@ class FindingRescan:
                     after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
                 else:
                     ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], patch))
-                    after = self._finding_outcome([
+                    after = self.finding_outcome([
                         item for item in patched_findings
                         if item["path"] == file and item["rule_id"] == finding["rule_id"]
                         and any(item["start"]["line"] <= end and item["end"]["line"] >= start for start, end in ranges)

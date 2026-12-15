@@ -1,10 +1,14 @@
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from difflib import unified_diff
 from pathlib import Path
 from unittest.mock import patch
+
+from openremediate.ruff import RUFF_VERSION
 
 from test_proposal import invoke
 
@@ -17,7 +21,8 @@ class SarifTest(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.source = self.repo / "greeting.py"
-        self.source.write_text('import math\n\nmessage = "hello"\nprint(message)\n')
+        self.original_source = 'import math\n\nmessage = "hello"\nprint(message)\n'
+        self.source.write_text(self.original_source)
         for args in (
             ("init", "-q"),
             ("add", "greeting.py"),
@@ -36,7 +41,7 @@ class SarifTest(unittest.TestCase):
                 "region": {"startLine": 1, "endLine": 1},
             }}],
         }
-        self.run = {"tool": {"driver": {"name": "ruff", "version": "0.17.7"}}, "results": [self.result]}
+        self.run = {"tool": {"driver": {"name": "ruff", "version": RUFF_VERSION}}, "results": [self.result]}
 
     def context(self, *selection):
         self.report.write_text(json.dumps({"version": "2.1.0", "runs": [self.run]}))
@@ -125,3 +130,112 @@ class SarifTest(unittest.TestCase):
         code, output, stderr = self.context("--result-id", "0:0")
         self.assertEqual((code, output), (2, ""))
         self.assertIn("recorded revision does not match", stderr)
+
+    def ruff_proposal(self, replacement):
+        code, output, stderr = self.context("--result-id", "0:0")
+        self.assertEqual(code, 0, stderr)
+        proposal = self.root / "ruff-proposal.json"
+        proposal.write_text(json.dumps({
+            "schema_version": 1,
+            "base_commit": self.revision,
+            "path": "greeting.py",
+            "finding_origin": "sarif",
+            "analyzer_finding": json.loads(output)["analyzer_finding"],
+            "diff": "".join(unified_diff(
+                self.original_source.splitlines(keepends=True),
+                self.original_source.replace("import math\n", replacement, 1).splitlines(keepends=True),
+                fromfile="a/greeting.py", tofile="b/greeting.py",
+            )),
+        }))
+        return proposal
+
+    def validate_ruff(self, replacement, *args):
+        proposal = self.ruff_proposal(replacement)
+        code, output, stderr = invoke("validate", str(self.repo), str(proposal), "--verify-ruff", *args)
+        self.assertEqual(code, 0, stderr or output)
+        return json.loads(output)
+
+    def test_pinned_ruff_checks_from_a_second_checkout(self):
+        executable = shutil.which("ruff")
+        if not executable or subprocess.check_output([executable, "--version"], text=True).strip() != f"ruff {RUFF_VERSION}":
+            self.skipTest(f"Install ruff=={RUFF_VERSION} to run the real verifier checks.")
+
+        # Checkout-provided configuration cannot disable the verifier's rule.
+        (self.repo / "ruff.toml").write_text('[lint]\nignore = ["F401"]\n')
+        subprocess.run(["git", "add", "ruff.toml"], cwd=self.repo, check=True)
+        subprocess.run([
+            "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "Add project Ruff settings",
+        ], cwd=self.repo, check=True)
+        self.revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=self.repo).strip()
+        sarif = subprocess.run(
+            [executable, "check", "--isolated", "--no-cache", "--select", "F401",
+             "--output-format", "sarif", "greeting.py"],
+            cwd=self.repo, capture_output=True, text=True,
+        )
+        self.assertEqual(sarif.returncode, 1, sarif.stderr)
+        self.run = json.loads(sarif.stdout)["runs"][0]
+
+        bundle = self.root / "ruff-bundle.json"
+        removed = self.validate_ruff("", "--bundle", str(bundle))
+        self.assertEqual(removed["verification"], {"status": "verified", "reasons": []})
+        self.assertEqual(removed["scanner"]["base"]["status"], "present")
+        self.assertEqual(removed["scanner"]["patched"]["status"], "absent")
+        self.assertEqual(removed["scanner"]["new_findings"], [])
+        self.assertEqual(removed["ruff_recipe"]["version"], RUFF_VERSION)
+        self.assertEqual(removed["ruff_recipe"]["scope"], {"kind": "file", "path": "greeting.py"})
+
+        clone = self.root / "ruff-replay"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        with patch("openremediate.proposal.OllamaProvider.request") as model:
+            code, output, stderr = invoke("replay", str(clone), str(bundle))
+            model.assert_not_called()
+        self.assertEqual(code, 0, stderr)
+        replay = json.loads(output)
+        for key in ("verification", "scanner", "ruff_recipe"):
+            self.assertEqual(replay[key], removed[key])
+        self.assertEqual(replay["recorded_verification"], removed["verification"])
+
+        tampered = json.loads(bundle.read_text())
+        tampered["validation"]["ruff_recipe"]["configuration"].extend(["--ignore", "F401"])
+        bundle.write_text(json.dumps(tampered))
+        with patch("openremediate.ruff.RuffRescan._executable") as ruff:
+            code, output, stderr = invoke("replay", str(clone), str(bundle))
+            ruff.assert_not_called()
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("trusted profile", stderr)
+
+        for changed in ("import math  # noqa: F401\n", "# ruff: ignore[F401]\nimport math\n"):
+            suppressed = self.validate_ruff(changed)
+            self.assertEqual(suppressed["scanner"]["patched"]["status"], "present")
+            self.assertEqual(suppressed["verification"]["status"], "unverified")
+            self.assertIn("suppression", " ".join(suppressed["verification"]["reasons"]))
+
+        shifted = self.validate_ruff("# Utilities\nimport math\n")
+        self.assertEqual(shifted["scanner"]["patched"]["status"], "present")
+        self.assertEqual(shifted["scanner"]["patched"]["matches"][0]["start"]["line"], 2)
+        self.assertEqual(shifted["scanner"]["new_findings"], [])
+
+        replaced = self.validate_ruff("import os\n")
+        self.assertEqual(replaced["scanner"]["patched"]["status"], "absent")
+        self.assertEqual([item["rule_id"] for item in replaced["scanner"]["new_findings"]], ["F401"])
+        self.assertEqual(replaced["verification"]["status"], "unverified")
+        self.assertFalse(subprocess.check_output(["git", "status", "--porcelain"], cwd=self.repo, text=True))
+
+    def test_ruff_tooling_failures_preserve_patch_result(self):
+        with patch("openremediate.ruff.shutil.which", return_value=None):
+            missing = self.validate_ruff("")
+        with patch("openremediate.ruff.shutil.which", return_value=sys.executable):
+            wrong_version = self.validate_ruff("")
+        self.run["tool"]["driver"]["version"] = "0.0.0"
+        mismatch = self.validate_ruff("")
+        for report, diagnostic in (
+            (missing, f"Install it with python -m pip install ruff=={RUFF_VERSION}"),
+            (wrong_version, f"Expected Ruff {RUFF_VERSION} for verification, found Python"),
+            (mismatch, f"Imported Ruff version 0.0.0 differs from the pinned {RUFF_VERSION}"),
+        ):
+            self.assertEqual(report["patch_application"]["status"], "applied")
+            self.assertEqual(report["scanner"]["status"], "failed")
+            self.assertIn(diagnostic, report["scanner"]["diagnostic"])
+            self.assertEqual(report["verification"]["status"], "unverified")
+            self.assertIn(diagnostic, " ".join(report["verification"]["reasons"]))

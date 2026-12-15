@@ -1,18 +1,26 @@
 def verification_verdict(report, *, check_required):
     """Evaluate scanner and behavior evidence independently of the CLI exit code."""
     scanner = report["scanner"]
-    if "imported_analyzer" in scanner:
+    ruff = "ruff_recipe" in report
+    if "imported_analyzer" in scanner and not ruff:
         return {"status": "unavailable", "reasons": [scanner["reason"]]}
 
+    analyzer = "Ruff" if ruff else "Semgrep"
     reasons = []
     if report["patch_application"]["status"] != "applied":
         reasons.append("The patch did not apply.")
 
     if scanner["status"] != "completed":
-        reasons.append(f"The Semgrep rescan was {scanner['status']}.")
+        reasons.append(f"The {analyzer} rescan was {scanner['status']}.")
+        if ruff:
+            for evidence in (scanner, scanner.get("base", {}), scanner.get("patched", {})):
+                if "diagnostic" in evidence:
+                    reasons.append(evidence["diagnostic"])
     else:
         if scanner["base"]["status"] != "present":
-            reasons.append("The original finding was not confirmed on the base checkout.")
+            reasons.append(scanner["base"].get(
+                "diagnostic", "The original finding was not confirmed on the base checkout.",
+            ))
         if scanner["patched"]["status"] == "present":
             reasons.append("The original finding persists after the patch.")
         elif scanner["patched"]["status"] != "absent":
@@ -22,7 +30,7 @@ def verification_verdict(report, *, check_required):
         elif scanner["new_findings"]:
             reasons.append("The patched rescan found new findings or matches it could not link to the base.")
     if scanner.get("suppression_added"):
-        reasons.append("The patch adds a Semgrep warning suppression.")
+        reasons.append(f"The patch adds a {analyzer} warning suppression.")
 
     if check_required:
         if report["checks"]["base"]["status"] in {"error", "timed_out"}:
