@@ -63,9 +63,86 @@ class ProposalTest(unittest.TestCase):
         self.assertEqual(request["model"], "fixture-model")
         self.assertFalse(request["stream"])
         sent = json.loads(request["messages"][1]["content"])
-        self.assertEqual(sent["path"], "greeting.py")
+        self.assertEqual(sent["path"], self.record["finding"]["path"])
         self.assertEqual(sent["excerpts"], self.record["excerpts"])
+        self.assertEqual(sent["related_excerpts"], self.record.get("related_excerpts", []))
         return result
+
+    def test_proposal_receives_related_python_context_from_the_pinned_commit(self):
+        repo = self.source.parent
+        target = "src/fixture/transport.py"
+        caller = "src/fixture/client.py"
+        helper = "src/fixture/policy.py"
+        test = "tests/test_client.py"
+        fixture = {
+            target: (
+                "import ssl\nfrom .policy import available\n\n"
+                "def tls_context():\n    if available():\n        return ssl._create_unverified_context()\n"
+            ) + "    pass\n" * 50,
+            caller: "from fixture import transport as tls\n\ndef connect():\n    return tls.tls_context()\n",
+            helper: "def available():\n    return True\n",
+            test: "from fixture.client import connect\n\ndef test_connect():\n    assert connect() is not None\n",
+        }
+        for path, code in fixture.items():
+            source = repo / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(code)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("add", "--", *fixture)
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Python fixture")
+        revision = git("rev-parse", "HEAD")
+        (repo / caller).write_text("def connect():\n    return 'new commit'\n")
+        git("add", caller)
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Change caller")
+        (repo / helper).write_text("def available():\n    return False  # Working tree only\n")
+
+        report = repo / "scan.json"
+        report.write_text(json.dumps({
+            "schema_version": 2,
+            "provenance": {"commit_sha": revision, "working_tree": "clean"},
+            "findings": [{
+                "fingerprint": "a" * 64, "path": target,
+                "rule_id": "fixture-tls", "message": "Use certificate verification.",
+                "start": {"line": 6}, "end": {"line": 6},
+            }],
+        }))
+        code, output, error = invoke(
+            "context", str(repo), "--report", str(report), "--fingerprint", "a" * 64,
+        )
+        self.assertEqual(code, 0, error)
+        self.record = json.loads(output)
+        self.context.write_text(output)
+        self.assertEqual(self.record["revision"], revision)
+        related = {item["relationship"]: item for item in self.record["related_excerpts"]}
+        self.assertEqual(
+            {kind: block["path"] for kind, block in related.items()},
+            {"enclosing": target, "caller": caller, "helper": helper, "test": test},
+        )
+        self.assertEqual(related["enclosing"]["start_line"], 4)
+        self.assertTrue(related["enclosing"]["truncated"])
+        self.assertEqual(related["caller"]["end_line"], 4)
+        self.assertEqual(related["caller"]["excerpts"][-1]["text"], "    return tls.tls_context()")
+        self.assertEqual(related["helper"]["excerpts"][-1]["text"], "    return True")
+
+        code, output, error = self.propose(json.dumps({
+            "rationale": "Require certificate verification.",
+            "replacement": {"start_line": 6, "end_line": 6, "lines": ["        return ssl.create_default_context()"]},
+            "manual_review": None,
+        }))
+        self.assertEqual(code, 0, error)
+        self.assertIn(f"+++ b/{target}", json.loads(output)["diff"])
+        self.assertNotIn(caller, json.loads(output)["diff"])
+
+        self.record["related_excerpts"] = [related["helper"]] * 7
+        self.context.write_text(json.dumps(self.record))
+        with patch("openremediate.proposal.HTTPConnection") as provider:
+            code, _, error = invoke("propose", str(self.context), "--provider", "ollama", "--model", "fixture-model")
+        self.assertEqual(code, 2)
+        self.assertIn("context budget", error)
+        provider.assert_not_called()
 
     def test_proposal_is_reviewable_and_leaves_source_untouched(self):
         code, output, error = self.propose(json.dumps({
@@ -112,6 +189,8 @@ class ProposalTest(unittest.TestCase):
         self.assertIn("supplied excerpt", error)
 
     def test_manual_review(self):
+        self.record.pop("related_excerpts")
+        self.context.write_text(json.dumps(self.record))
         code, output, error = self.propose(json.dumps({
             "rationale": "More context is needed.", "diff": None, "manual_review": "Confirm the expected greeting.",
         }))

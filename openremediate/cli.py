@@ -48,7 +48,7 @@ class OpenRemediateCLI:
             print(f"{args.command.capitalize()} failed: {error}", file=sys.stderr)
             return 2
 
-        print(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2, ensure_ascii=args.command != "context"))
         return code
 
     def _dispatch(self, args):

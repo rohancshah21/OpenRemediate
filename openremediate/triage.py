@@ -41,7 +41,7 @@ class FindingTriage:
     def _candidate(report, item, repository, context_args):
         fingerprint = item["fingerprint"]
         context = ContextBuilder(repository.path, env=repository.env).build(
-            context_args, selection=report.select(fingerprint),
+            context_args, selection=report.select(fingerprint), include_related=False,
         )
         return {
             "fingerprint": fingerprint, "kind": "source", "finding": context["finding"],

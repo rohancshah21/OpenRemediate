@@ -2,6 +2,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
+from .related import CommittedRelatedContext, excerpt_lines
 from .repository import GitRepository
 from .sarif import SarifReport
 from .scope import is_python_source
@@ -10,7 +11,6 @@ from .scope import is_python_source
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_EXCERPT_LINES = 40
-MAX_LINE_CHARS = 300
 PADDING = 3
 
 
@@ -145,7 +145,7 @@ class ContextBuilder:
             raise ValueError(f"Source is not a text file: {path}")
         return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
 
-    def build(self, args, *, selection=None):
+    def build(self, args, *, selection=None, include_related=True):
         try:
             root = GitRepository(self.target, env=self.env).root()
         except ValueError as error:
@@ -214,16 +214,14 @@ class ContextBuilder:
 
         first = max(1, start - PADDING)
         last = min(len(lines), end + PADDING, first + MAX_EXCERPT_LINES - 1)
-        excerpt = [
-            {"line": number, "text": line[:MAX_LINE_CHARS], "truncated": len(line) > MAX_LINE_CHARS}
-            for number, line in enumerate(lines[first - 1:last], start=first)
-        ]
+        related = CommittedRelatedContext(repository, revision).build(path, lines, start) if include_related else []
         return {
             "schema_version": 1,
             "revision": revision,
             "finding": {**finding, "path": path},
             "scan_finding": scan_finding,
             **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
-            "excerpts": excerpt,
+            "excerpts": excerpt_lines(lines, first, last),
             "excerpt_truncated": last < min(len(lines), end + PADDING),
+            "related_excerpts": related,
         }

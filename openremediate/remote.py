@@ -169,7 +169,7 @@ class PublicIssueRun:
             if context["revision"] != revision:
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             context_path = workspace / "context.json"
-            context_path.write_text(json.dumps(context), encoding="utf-8")
+            context_path.write_text(json.dumps(context, ensure_ascii=False), encoding="utf-8")
             record = generator.generate(context_path)
             record["source"] = {"url": source.url, "ref": requested_ref}
             proposal = SavedProposal(record)
