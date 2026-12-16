@@ -4,7 +4,6 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from .analyzers import AnalyzerRecipes
 from .repository import GitRepository
 from .rescan import FindingRescan
 from .verification import verification_verdict
@@ -63,12 +62,6 @@ class ValidationService:
         parser.add_argument("checkout", type=Path)
         parser.add_argument("proposal", type=Path, help="Saved proposal JSON")
         parser.add_argument("--bundle", type=Path, help="Export a new validation bundle")
-        analyzer = parser.add_mutually_exclusive_group()
-        analyzer.add_argument("--verify-analyzer", choices=AnalyzerRecipes.profiles, help="Rerun a pinned analyzer profile")
-        analyzer.add_argument(
-            "--verify-ruff", action="store_const", const="ruff", dest="verify_analyzer",
-            help="Alias for --verify-analyzer ruff",
-        )
         parser.add_argument(
             "--check", nargs=argparse.REMAINDER, default=None, metavar="COMMAND",
             help="Trusted check executable and arguments, relative to each disposable checkout",
@@ -92,7 +85,7 @@ class ValidationService:
             return {"status": "failed", "diagnostic": str(error)}
         return {"status": "applied"}
 
-    def validate(self, proposal, command, *, analyzer_recipe=None):
+    def validate(self, proposal, command):
         revision = proposal.base_commit
         diff = proposal.diff
         analyzer_finding = proposal.record.get("analyzer_finding")
@@ -101,9 +94,6 @@ class ValidationService:
         ):
             raise ValueError("Imported analyzer finding must match the proposal's base commit and file.")
         scan_finding = proposal.record.get("scan_finding") if analyzer_finding is None else None
-        analyzer = None
-        if analyzer_recipe is not None:
-            analyzer = AnalyzerRecipes.resolve(analyzer_recipe, analyzer_finding, diff.path, self.env)
         source = GitRepository(self.checkout, env=self.env, timeout=60).root()
         repository = GitRepository(source, env=self.env, timeout=60)
         resolved = repository.run("rev-parse", "--verify", f"{revision}^{{commit}}")
@@ -117,19 +107,15 @@ class ValidationService:
             application = self._apply_patch(patched, diff)
             applied = application["status"] == "applied"
             base = None
-            if check is not None or scan_finding is not None or analyzer is not None:
+            if check is not None or scan_finding is not None:
                 base = self._disposable_checkout(parent, source, "base", revision)
             actual_diff = ""
-            if applied and (scan_finding is not None or analyzer is not None):
+            if applied and scan_finding is not None:
                 actual_diff = patched.output(
                     "--literal-pathspecs", "diff", "--cached", "--unified=0",
                     "--no-ext-diff", "--no-textconv", "--no-renames", "--text", "--", diff.path,
                 )
-            if analyzer is not None:
-                scanner = analyzer.run(
-                    base.path, patched.path if applied else None, analyzer_finding, diff.path, actual_diff,
-                )
-            elif analyzer_finding is not None:
+            if analyzer_finding is not None:
                 scanner = {
                     "status": "skipped",
                     "imported_analyzer": analyzer_finding["analyzer"],
@@ -158,7 +144,6 @@ class ValidationService:
             "scanner": scanner,
             "check_command": command,
             **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
-            **({"analyzer_recipe": analyzer_recipe} if analyzer_recipe is not None else {}),
             "checks": {"base": before, "patched": after},
         }
         report["verification"] = verification_verdict(report, check_required=check is not None)

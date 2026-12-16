@@ -1,21 +1,19 @@
 def verification_verdict(report, *, check_required):
     """Evaluate scanner and behavior evidence independently of the CLI exit code."""
     scanner = report["scanner"]
-    imported_recipe = "analyzer_recipe" in report
-    if "imported_analyzer" in scanner and not imported_recipe:
+    if "imported_analyzer" in scanner:
         return {"status": "unavailable", "reasons": [scanner["reason"]]}
 
-    analyzer = scanner.get("analyzer_label", "Semgrep")
+    analyzer = "Semgrep"
     reasons = []
     if report["patch_application"]["status"] != "applied":
         reasons.append("The patch did not apply.")
 
     if scanner["status"] != "completed":
         reasons.append(f"The {analyzer} rescan was {scanner['status']}.")
-        if imported_recipe:
-            for evidence in (scanner, scanner.get("base", {}), scanner.get("patched", {})):
-                if "diagnostic" in evidence:
-                    reasons.append(evidence["diagnostic"])
+        for evidence in (scanner, scanner.get("base", {}), scanner.get("patched", {})):
+            if "diagnostic" in evidence:
+                reasons.append(evidence["diagnostic"])
     else:
         if scanner["base"]["status"] != "present":
             reasons.append(scanner["base"].get(
@@ -32,7 +30,7 @@ def verification_verdict(report, *, check_required):
     if scanner.get("suppression_added"):
         reasons.append(f"The patch adds a {analyzer} warning suppression.")
 
-    if check_required or scanner.get("requires_behavior_check"):
+    if check_required:
         if report["checks"]["base"]["status"] in {"error", "timed_out"}:
             reasons.append("The required behavior check could not complete on the base checkout.")
         if report["checks"]["patched"]["status"] != "passed":

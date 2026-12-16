@@ -40,13 +40,6 @@ class FindingTriage:
     @staticmethod
     def _candidate(report, item, repository, context_args):
         fingerprint = item["fingerprint"]
-        if item.get("kind") == "dependency":
-            return {
-                "fingerprint": fingerprint, "kind": "dependency",
-                **{key: bounded_text(item[key], key, 500)
-                   for key in ("package", "resolved_version", "advisory", "path", "message")},
-                "available_checks": ["Rerun OSV against the lockfile."],
-            }
         context = ContextBuilder(repository.path, env=repository.env).build(
             context_args, selection=report.select(fingerprint),
         )

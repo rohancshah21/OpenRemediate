@@ -39,37 +39,37 @@ def verify_context(cli, checkout, temp, env, scan_report):
         )
 
     scanner = read_report(context(
-        checkout / "examples", "--report", str(report_file), "--fingerprint", fingerprint,
+        checkout / "examples/url_discovery", "--report", str(report_file), "--fingerprint", fingerprint,
     ))
     assert scanner["revision"] == scan_report["provenance"]["commit_sha"], scanner
     assert scanner["finding"]["fingerprint"] == fingerprint, scanner
-    assert scanner["finding"]["path"] == "examples/formatted_query.py", scanner
-    assert scanner["excerpts"][2]["line"] == 3 and "cursor.execute" in scanner["excerpts"][2]["text"]
+    assert scanner["finding"]["path"] == "examples/url_discovery/digest.py", scanner
+    assert any(line["line"] == 7 and "hashlib.md5" in line["text"] for line in scanner["excerpts"])
 
-    fixture = temp / "javascript-repo"
+    fixture = temp / "python-repo"
     fixture.mkdir()
-    source = fixture / "greeting.js"
-    source.write_text("export const greeting = 'hello';\n")
+    source = fixture / "greeting.py"
+    source.write_text("greeting = 'hello'\n")
     for args in (
         ("init", "-q"),
-        ("add", "greeting.js"),
+        ("add", "greeting.py"),
         ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"),
     ):
         subprocess.run(["git", *args], cwd=fixture, env=env, check=True)
 
     # Context comes from HEAD even when the working copy has changed.
-    source.write_text("export const greeting = 'local edit';\n")
+    source.write_text("greeting = 'local edit'\n")
     details = ("--start-line", "1", "--end-line", "1", "--description", "Make the greeting configurable.")
-    manual = read_report(context(fixture, "--file", "greeting.js", *details))
+    manual = read_report(context(fixture, "--file", "greeting.py", *details))
     assert manual.keys() == scanner.keys()
     assert manual["finding"].keys() == scanner["finding"].keys()
     assert manual["finding"]["origin"] == "manual"
     assert manual["excerpts"] == [
-        {"line": 1, "text": "export const greeting = 'hello';", "truncated": False},
+        {"line": 1, "text": "greeting = 'hello'", "truncated": False},
     ]
     for path, diagnostic in (
-        ("../outside.js", "inside the checkout"),
-        ("missing.js", "Source is missing"),
+        ("../outside.py", "inside the checkout"),
+        ("missing.py", "Source is missing"),
     ):
         failed = context(fixture, "--file", path, *details)
         assert failed.returncode == 2 and not failed.stdout and diagnostic in failed.stderr, failed
@@ -80,18 +80,20 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     report_path.write_text(json.dumps(scan_report))
     fingerprint = scan_report["findings"][0]["fingerprint"]
     context = read_report(subprocess.run(
-        [str(cli), "context", str(checkout / "examples"), "--report", str(report_path),
+        [str(cli), "context", str(checkout / "examples/url_discovery"), "--report", str(report_path),
          "--fingerprint", fingerprint],
         capture_output=True, text=True, env=env, timeout=120,
     ))
     metadata = context["scan_finding"]
-    assert metadata["path"] == "examples/formatted_query.py" and metadata["scan_root"] == "examples"
-    assert metadata["provenance"] == scan_report["provenance"]
+    assert metadata["path"] == "examples/url_discovery/digest.py" and metadata["scan_root"] == "examples/url_discovery"
+    expected_provenance = dict(scan_report["provenance"])
+    expected_provenance.pop("files_scanned")
+    assert metadata["provenance"] == expected_provenance
 
-    original = context["excerpts"][2]["text"]
-    fixed = """    return cursor.execute("SELECT id FROM items WHERE name = ?", (name,)).fetchone()"""
-    proposal_path = temp / "sqlite-proposal.json"
-    header = "--- a/examples/formatted_query.py\n+++ b/examples/formatted_query.py\n"
+    original = next(line["text"] for line in context["excerpts"] if line["line"] == 7)
+    fixed = original.replace("hashlib.md5", "hashlib.sha256")
+    proposal_path = temp / "hash-proposal.json"
+    header = "--- a/examples/url_discovery/digest.py\n+++ b/examples/url_discovery/digest.py\n"
 
     def validate(diff, environment, *args):
         proposal_path.write_text(json.dumps({
@@ -103,7 +105,7 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
             capture_output=True, text=True, env=environment, timeout=360,
         ))
 
-    fix_diff = f"@@ -3 +3 @@\n-{original}\n+{fixed}\n"
+    fix_diff = f"@@ -7 +7 @@\n-{original}\n+{fixed}\n"
     fixed_report = validate(fix_diff, env)
     assert fixed_report["patch_application"]["status"] == "applied", fixed_report
     assert fixed_report["scanner"]["base"]["status"] == "present", fixed_report
@@ -111,28 +113,27 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     assert fixed_report["scanner"]["new_findings"] == [], fixed_report
     assert fixed_report["verification"] == {"status": "verified", "reasons": []}, fixed_report
 
-    shifted = validate(f"@@ -3 +3,2 @@\n+    # Preserve the current query.\n {original}\n", env)
+    shifted = validate(f"@@ -7 +7,2 @@\n+    # Preserve the current digest.\n {original}\n", env)
     assert shifted["scanner"]["patched"]["status"] == "present", shifted
-    assert shifted["scanner"]["patched"]["matches"][0]["start"]["line"] == 4, shifted
+    assert shifted["scanner"]["patched"]["matches"][0]["start"]["line"] == 8, shifted
     assert shifted["scanner"]["new_findings"] == [], shifted
     assert shifted["verification"]["status"] == "unverified", shifted
     assert any("persists" in reason for reason in shifted["verification"]["reasons"]), shifted
 
-    suppressed = validate(f"@@ -3 +3 @@\n-{original}\n+{original}  # nosemgrep\n", env)
+    suppressed = validate(f"@@ -7 +7 @@\n-{original}\n+{original}  # nosemgrep\n", env)
     assert suppressed["scanner"]["patched"]["status"] == "present", suppressed
     assert suppressed["verification"]["status"] == "unverified", suppressed
     assert any("suppression" in reason for reason in suppressed["verification"]["reasons"]), suppressed
 
-    fixed_with_suppression = validate(f"@@ -3 +3 @@\n-{original}\n+{fixed}  # nosemgrep\n", env)
+    fixed_with_suppression = validate(f"@@ -7 +7 @@\n-{original}\n+{fixed}  # nosemgrep\n", env)
     assert fixed_with_suppression["scanner"]["patched"]["status"] == "absent", fixed_with_suppression
     assert fixed_with_suppression["verification"]["status"] == "unverified", fixed_with_suppression
     assert any("suppression" in reason for reason in fixed_with_suppression["verification"]["reasons"])
 
-    added_query = original.replace("cursor.execute", "other_cursor.execute").replace("FROM items", "FROM archive")
     new_match = validate(
-        "@@ -1,3 +1,7 @@\n+def another(connection, name):\n+    other_cursor = connection.cursor()\n"
-        f"+{added_query}\n+\n"
-        " def find_item(connection, name):\n     cursor = connection.cursor()\n"
+        "@@ -5,3 +5,6 @@\n+def another(payload):\n"
+        f"+{original}\n+\n"
+        " \n def artifact_digest(payload: bytes) -> str:\n"
         f"-{original}\n+{fixed}\n", env,
     )
     assert new_match["scanner"]["patched"]["status"] == "absent", new_match
@@ -159,7 +160,7 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     check = [
         str(cli.with_name("python")), "-c",
         "from pathlib import Path; import sys; "
-        "sys.exit(0 if 'name = ?' in Path('examples/formatted_query.py').read_text() else 1)",
+        "sys.exit(0 if 'hashlib.sha256' in Path('examples/url_discovery/digest.py').read_text() else 1)",
     ]
     exported = validate(fix_diff, env, "--bundle", str(bundle_path), "--check", *check)
     bundle = json.loads(bundle_path.read_text())
@@ -230,13 +231,14 @@ def main():
         )
         env = {**os.environ, "PATH": os.pathsep.join((str(bin_dir), os.environ["PATH"]))}
         cli = bin_dir / "openremediate"
-        examples = checkout / "examples"
+        examples = checkout / "examples/url_discovery"
 
         first = read_report(scan(cli, examples, env))
         assert first["schema_version"] == 2, first
         assert first["provenance"]["scanner_version"] == SEMGREP_VERSION, first
-        assert [finding["path"] for finding in first["findings"]] == ["formatted_query.py"], first
+        assert [finding["path"] for finding in first["findings"]] == ["digest.py"], first
         assert first["findings"][0]["fingerprint"], first
+        env["OPENREMEDIATE_RULESET_SHA256"] = first["provenance"]["ruleset_sha256"]
         second = read_report(scan(cli, examples, env))
         assert second == first, (first, second)
         verify_context(cli, checkout, temp, env, first)
@@ -244,9 +246,20 @@ def main():
 
         bound_only = temp / "bound-only"
         bound_only.mkdir()
-        shutil.copy2(examples / "bound_query.py", bound_only)
+        (bound_only / "clean.py").write_text("answer = 42\n")
         clean = read_report(scan(cli, bound_only, env))
         assert clean["findings"] == [], clean
+
+        mixed = temp / "mixed"
+        mixed.mkdir()
+        shutil.copy2(examples / "digest.py", mixed)
+        (mixed / "transport.py").write_text(
+            "import ssl\n\ndef context():\n    return ssl._create_unverified_context()\n"
+        )
+        (mixed / "ignore.js").write_text("// Non-Python fixture\n")
+        discovered = read_report(scan(cli, mixed, env))
+        assert len({finding["rule_id"] for finding in discovered["findings"]}) >= 2, discovered
+        assert {Path(path).suffix for path in discovered["provenance"]["files_scanned"]} == {".py"}, discovered
 
         failure_bin = temp / "failure-bin"
         failure_bin.mkdir()

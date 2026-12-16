@@ -9,7 +9,8 @@ start = 7
 end = 7
 
 [scan]
-rule = "insecure-hash-algorithm-md5"
+ruleset_sha256 = "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76"
+rule = "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5"
 
 [score]
 expected = "repair"

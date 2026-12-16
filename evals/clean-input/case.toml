@@ -4,6 +4,7 @@ revision = "a46de66207f8577ce540fa889277c2909bc0eb3e"
 
 [scan]
 directory = "openremediate"
+ruleset_sha256 = "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76"
 
 [score]
 expected = "clean_input"

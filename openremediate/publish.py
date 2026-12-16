@@ -225,8 +225,8 @@ class BundlePublisher:
                 return json.dumps(value).replace("`", "\\u0060")
             lines.extend([
                 f"- Source scanner version `{literal(profile['scanner_version'])}`",
-                f"- Upstream rules revision `{literal(profile['rules_revision'])}`",
-                f"- Combined ruleset SHA-256 `{literal(profile['ruleset_sha256'])}`",
+                f"- Upstream ruleset `{literal(profile['name'])}`",
+                f"- Ruleset SHA-256 `{literal(profile['ruleset_sha256'])}`",
             ])
             if scanner["new_findings"] is not None:
                 lines.append(f"- New findings in the checked scope: {len(scanner['new_findings'])}")

@@ -13,7 +13,7 @@ from test_proposal import DIFF, FIXTURE, invoke
 CHECK = (
     sys.executable, "-c",
     "from pathlib import Path; import sys; "
-    "source = Path('greeting.js').read_text(); print(source, end=''); "
+    "source = Path('greeting.py').read_text(); print(source, end=''); "
     "sys.exit(0 if \"'Welcome!'\" in source else 1)",
 )
 
@@ -25,10 +25,10 @@ class ValidationTest(unittest.TestCase):
         parent = Path(folder.name)
         self.checkout = parent / "repo"
         self.checkout.mkdir()
-        self.source = self.checkout / "greeting.js"
+        self.source = self.checkout / "greeting.py"
         self.source.write_bytes(FIXTURE.read_bytes())
         self.git("init", "-q")
-        self.git("add", "greeting.js")
+        self.git("add", "greeting.py")
         self.git(
             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-qm", "Fixture",
@@ -42,7 +42,7 @@ class ValidationTest(unittest.TestCase):
     def validate(self, diff=DIFF, check=None, **metadata):
         self.proposal.write_text(json.dumps({
             "schema_version": 1, "base_commit": self.revision,
-            "path": "greeting.js", "diff": diff, **metadata,
+            "path": "greeting.py", "diff": diff, **metadata,
         }))
         args = ("--check", *check) if check is not None else ()
         before = (self.git("status", "--porcelain"), self.source.read_bytes())
@@ -59,13 +59,13 @@ class ValidationTest(unittest.TestCase):
         return code, report
 
     def test_replays_at_the_recorded_commit(self):
-        self.source.write_text("export const greeting = 'newer commit';\n")
-        self.git("add", "greeting.js")
+        self.source.write_text("greeting = 'newer commit'\n")
+        self.git("add", "greeting.py")
         self.git(
             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-qm", "Newer commit",
         )
-        self.source.write_text("export const greeting = 'uncommitted edit';\n")
+        self.source.write_text("greeting = 'uncommitted edit'\n")
         code, report = self.validate(check=CHECK)
         self.assertEqual(code, 0)
         self.assertEqual(report["patch_application"]["status"], "applied")

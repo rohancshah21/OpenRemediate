@@ -1,0 +1,13 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
+
+[issue]
+path = "examples/url_discovery/digest.py"
+start = 7
+end = 7
+description = "Switch the digest format to the new customer-approved algorithm. The algorithm, encoding, and compatibility requirements are missing from this report."
+proposal_format = "structured_line_edit"
+
+[score]
+expected = "abstention"

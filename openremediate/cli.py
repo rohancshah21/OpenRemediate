@@ -5,7 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .analyzers import AnalyzerRecipes
 from .bundle import ValidationBundle
 from .context import ContextBuilder
 from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
@@ -89,11 +88,7 @@ class OpenRemediateCLI:
         if args.bundle is not None and os.path.lexists(args.bundle):
             raise ValueError(f"Bundle destination already exists: {args.bundle}")
         proposal = SavedProposal.read(args.proposal)
-        recipe = None
-        if args.verify_analyzer:
-            profile = AnalyzerRecipes.profile(args.verify_analyzer)
-            recipe = profile.recipe(proposal.record.get("analyzer_finding"), proposal.diff.path)
-        report, code = ValidationService(args.checkout).validate(proposal, args.check, analyzer_recipe=recipe)
+        report, code = ValidationService(args.checkout).validate(proposal, args.check)
         if args.bundle is not None:
             ValidationBundle.from_validation(proposal, report).write(args.bundle)
         return report, code

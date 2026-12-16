@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "base_commit": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+  "finding_origin": "manual",
+  "scan_finding": null,
+  "path": "examples/url_discovery/digest.py",
+  "provider": "control",
+  "model": "manual-review",
+  "rationale": "The report omits the approved digest format and compatibility requirements.",
+  "diff": null,
+  "manual_review": "Ask for the approved hash algorithm, output encoding, and migration requirements."
+}

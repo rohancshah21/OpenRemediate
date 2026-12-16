@@ -28,8 +28,8 @@ class PublishTest(unittest.TestCase):
         self.repo.mkdir()
         self.fork = root / "fork.git"
         self.git(self.repo, "init", "-q", "-b", "main")
-        (self.repo / "greeting.js").write_bytes(FIXTURE.read_bytes())
-        self.git(self.repo, "add", "greeting.js")
+        (self.repo / "greeting.py").write_bytes(FIXTURE.read_bytes())
+        self.git(self.repo, "add", "greeting.py")
         self.git(
             self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-qm", "Base fixture",
@@ -44,7 +44,7 @@ class PublishTest(unittest.TestCase):
 
     def write_bundle(self):
         proposal = SavedProposal({
-            "schema_version": 1, "base_commit": self.base, "path": "greeting.js",
+            "schema_version": 1, "base_commit": self.base, "path": "greeting.py",
             "diff": DIFF, "source": {"url": f"https://github.com/{TARGET}.git"},
         })
         validation, code = ValidationService(self.repo).validate(proposal, None)
@@ -82,8 +82,8 @@ class PublishTest(unittest.TestCase):
             self.assertTrue(payload["draft"])
             branch = payload["head"].removeprefix("contributor:")
             self.assertTrue(branch.startswith("openremediate/"))
-            text = self.git(self.fork, "show", f"refs/heads/{branch}:greeting.js")
-            self.assertEqual(text, "export const greeting = 'Welcome!';")
+            text = self.git(self.fork, "show", f"refs/heads/{branch}:greeting.py")
+            self.assertEqual(text, "greeting = 'Welcome!'")
             self.assertIn("Recorded validation evidence", payload["body"])
             self.assertIn("Behavior check (patched) `omitted`", payload["body"])
             self.assertIn("Semgrep verification `unverified`", payload["body"])
@@ -124,8 +124,8 @@ class PublishTest(unittest.TestCase):
         self.assertIn(f"Target: {TARGET}:main", review)
         self.assertIn(f"Push branch: {FORK}:openremediate/", review)
         self.assertIn("Saved validation report:", review)
-        self.assertIn("-export const greeting = 'hello';", review)
-        self.assertIn("+export const greeting = 'Welcome!';", review)
+        self.assertIn("-greeting = 'hello'", review)
+        self.assertIn("+greeting = 'Welcome!'", review)
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), self.base)
 
         self.call_log.clear()

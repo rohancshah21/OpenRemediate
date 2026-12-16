@@ -84,11 +84,7 @@ class ValidationBundle:
 
     def replay(self, checkout, *, run_check=False):
         proposal, recorded_check = self.verify()
-        recorded = self.record["validation"]
-        report, code = ValidationService(checkout).validate(
-            proposal, recorded_check if run_check else None,
-            analyzer_recipe=recorded.get("analyzer_recipe", recorded.get("ruff_recipe")),
-        )
+        report, code = ValidationService(checkout).validate(proposal, recorded_check if run_check else None)
         report["recorded_check_command"] = recorded_check
         if recorded_check is not None and not run_check:
             report["checks"] = {

@@ -1,11 +1,10 @@
-import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
 
-from .mypy_report import MypyReport
 from .repository import GitRepository
 from .sarif import SarifReport
+from .scope import is_python_source
 
 
 MAX_REPORT_BYTES = 8 * 1024 * 1024
@@ -21,6 +20,13 @@ def relative_path(value):
     path = PurePosixPath(value)
     if path.is_absolute() or not path.parts or ".." in path.parts or "\\" in value or "\0" in value:
         raise ValueError("Source path must be relative and stay inside the checkout.")
+    return path
+
+
+def python_path(value):
+    path = relative_path(value)
+    if not is_python_source(path):
+        raise ValueError("Expected a Python source or stub path ending in .py or .pyi.")
     return path
 
 
@@ -60,7 +66,7 @@ class ScanReport:
             raise ValueError("Expected exactly one finding matching the fingerprint in the scan report.")
         finding = matches[0]
         analyzer = finding.get("analyzer", "semgrep")
-        if analyzer not in {"semgrep", "ruff"}:
+        if analyzer != "semgrep":
             raise ValueError("The selected finding does not support source proposals.")
         selected = {
             "analyzer": analyzer,
@@ -69,19 +75,11 @@ class ScanReport:
             "origin": "scanner",
             "fingerprint": fingerprint,
             "rule_id": bounded_text(finding["rule_id"], "Rule ID", 512),
-            "path": relative_path(finding["path"]),
+            "path": python_path(finding["path"]),
             "start_line": finding["start"]["line"],
             "end_line": finding["end"]["line"],
             "description": bounded_text(finding["message"], "Finding message", 4000),
         }
-        if analyzer == "ruff":
-            selected["analyzer_finding"] = {
-                "analyzer": analyzer, "analyzer_version": self.record["ruff"]["scanner_version"],
-                "result_id": fingerprint, "rule_id": selected["rule_id"], "path": selected["path"].as_posix(),
-                "start_line": selected["start_line"], "end_line": selected["end_line"],
-                "description": selected["description"], "commit_sha": revision,
-                "report_sha256": hashlib.sha256(json.dumps(self.record, sort_keys=True).encode()).hexdigest(),
-            }
         return provenance, selected
 
 
@@ -100,8 +98,7 @@ class ContextBuilder:
         mode.add_argument("--report", type=Path, help="Existing v2 scan report")
         mode.add_argument("--file", help="Repository-relative file path")
         mode.add_argument("--sarif", type=Path, help="SARIF 2.1.0 analyzer report")
-        mode.add_argument("--mypy-report", type=Path, help="mypy newline-delimited JSON report")
-        parser.add_argument("--result-id", help="SARIF result GUID or RUN:RESULT, or a zero-based mypy diagnostic index")
+        parser.add_argument("--result-id", help="SARIF result GUID or RUN:RESULT")
         parser.add_argument("--revision", help="Full Git commit SHA scanned by the analyzer")
         parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
@@ -120,7 +117,7 @@ class ContextBuilder:
             "origin": "manual",
             "fingerprint": None,
             "rule_id": None,
-            "path": relative_path(args.file),
+            "path": python_path(args.file),
             "start_line": args.start_line,
             "end_line": args.end_line,
             "description": bounded_text(args.description, "Description", 4000),
@@ -158,26 +155,21 @@ class ContextBuilder:
 
         scan_finding = analyzer_finding = None
         sarif = getattr(args, "sarif", None)
-        mypy = getattr(args, "mypy_report", None)
-        imported_report = sarif if sarif is not None else mypy
-        if imported_report is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
-            raise ValueError("--revision and --result-id require --sarif or --mypy-report.")
-        if imported_report is not None:
+        if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
+            raise ValueError("--revision and --result-id require --sarif.")
+        if sarif is not None:
             if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
                 raise ValueError("Analyzer intake takes its source location and message from the selected result.")
             revision = args.revision
-            reader = SarifReport if sarif is not None else MypyReport
-            analyzer_finding = reader.read(imported_report, max_bytes=MAX_REPORT_BYTES).select(
-                args.result_id, revision, root,
-            )
-            path = relative_path(analyzer_finding["path"]).as_posix()
+            analyzer_finding = SarifReport.read(sarif, max_bytes=MAX_REPORT_BYTES).select(args.result_id, revision, root)
+            path = python_path(analyzer_finding["path"]).as_posix()
             analyzer_finding["analyzer"] = bounded_text(analyzer_finding["analyzer"], "Analyzer name", 80)
             analyzer_finding["rule_id"] = bounded_text(analyzer_finding["rule_id"], "Rule ID", 512)
             analyzer_finding["description"] = bounded_text(analyzer_finding["description"], "Finding message", 4000)
             if analyzer_finding["analyzer_version"] is not None:
                 bounded_text(analyzer_finding["analyzer_version"], "Analyzer version", 128)
             finding = {
-                **analyzer_finding, "origin": "sarif" if sarif is not None else "analyzer", "fingerprint": None,
+                **analyzer_finding, "origin": "sarif", "fingerprint": None,
             }
         elif args.report is not None:
             if any(value is not None for value in (args.start_line, args.end_line, args.description)):
@@ -187,27 +179,21 @@ class ContextBuilder:
             provenance, finding = selection
             revision = provenance["commit_sha"]
             path = (scan_prefix / finding["path"]).as_posix()
-            if "analyzer_finding" in finding:
-                finding = dict(finding)
-                analyzer_finding = finding.pop("analyzer_finding")
-                analyzer_finding = {**analyzer_finding, "path": path}
-                finding["origin"] = "analyzer"
-            else:
-                scan_finding = {
-                    "rule_id": finding["rule_id"],
-                    "analyzer": finding["analyzer"],
-                    "start": finding["start"],
-                    "end": finding["end"],
-                    "path": path,
-                    "fingerprint": finding["fingerprint"],
-                    "scan_root": scan_prefix.as_posix(),
-                    "provenance": {
-                        key: provenance[key]
-                        for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
-                        if key in provenance
-                    },
-                }
-                finding = {key: value for key, value in finding.items() if key not in {"analyzer", "start", "end"}}
+            scan_finding = {
+                "rule_id": finding["rule_id"],
+                "analyzer": finding["analyzer"],
+                "start": finding["start"],
+                "end": finding["end"],
+                "path": path,
+                "fingerprint": finding["fingerprint"],
+                "scan_root": scan_prefix.as_posix(),
+                "provenance": {
+                    key: provenance[key]
+                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
+                    if key in provenance
+                },
+            }
+            finding = {key: value for key, value in finding.items() if key not in {"analyzer", "start", "end"}}
         else:
             revision, finding = "HEAD", self._manual_finding(args)
             path = finding["path"].as_posix()

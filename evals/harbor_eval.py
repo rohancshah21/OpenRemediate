@@ -54,7 +54,7 @@ class EvalCase:
         self.fixture = GitPin(**self.config["fixture"])
         self.requires_proposal = self.config.get("score", {}).get("expected") != "clean_input"
         self.discovery = self.config.get("score", {}).get("require_discovery", False)
-        self.image = pins["images"]["validation" if self.requires_proposal and not self.discovery else "scan"]
+        self.image = pins["image"]
         self.issue = self.config.get("issue")
         self.controls = {file.stem: file for file in (path / "controls").glob("*.json")}
 
@@ -76,16 +76,18 @@ class EvalCase:
         (environment / "Dockerfile").write_text(
             f"FROM {self.image}\n\n" + (template / "Dockerfile.in").read_text()
         )
-        if self.discovery:
+        ruleset_sha256 = self.config.get("scan", {}).get("ruleset_sha256")
+        if ruleset_sha256 is not None:
             shutil.copytree(ROOT.parent / "openremediate", environment / "openremediate",
                             ignore=shutil.ignore_patterns("__pycache__"))
             with (environment / "Dockerfile").open("a") as dockerfile:
                 dockerfile.write(
                     '\nCOPY openremediate /opt/openremediate/openremediate\n'
                     'ENV OPENREMEDIATE_RULE_CACHE=/opt/source-rule-cache\n'
-                    'RUN python3 -c "from contextlib import ExitStack; from pathlib import Path; '
+                    f'ENV OPENREMEDIATE_RULESET_SHA256={ruleset_sha256}\n'
+                    'RUN python3 -c "'
                     'from openremediate.source_profile import PublicSourceProfile; '
-                    'stack = ExitStack(); stack.enter_context(PublicSourceProfile().configs(Path(\'openremediate/rules.yml\'))); stack.close()"\n'
+                    'PublicSourceProfile().config()"\n'
                 )
         pins = {
             "OPENREMEDIATE_URL": self.app.url,
@@ -143,6 +145,7 @@ class HarborEval:
             cli = [sys.executable, "-m", "openremediate.cli"]
             env = {**os.environ, "PYTHONPATH": str(app)}
             if self.case.discovery:
+                env["OPENREMEDIATE_RULESET_SHA256"] = self.case.config["scan"]["ruleset_sha256"]
                 scanned = subprocess.check_output([*cli, "scan", str(fixture), "--public-profile"], cwd=app, env=env)
                 (self.output / "scan.json").write_bytes(scanned)
                 report_path = workspace / "scan.json"

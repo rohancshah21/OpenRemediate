@@ -11,11 +11,11 @@ from unittest.mock import Mock, patch
 from openremediate.cli import main
 
 
-FIXTURE = Path(__file__).with_name("fixtures") / "greeting.js"
+FIXTURE = Path(__file__).with_name("fixtures") / "greeting.py"
 DIFF = (
-    "--- a/greeting.js\n+++ b/greeting.js\n@@ -1 +1 @@\n"
-    "-export const greeting = 'hello';\n"
-    "+export const greeting = 'Welcome!';\n"
+    "--- a/greeting.py\n+++ b/greeting.py\n@@ -1 +1 @@\n"
+    "-greeting = 'hello'\n"
+    "+greeting = 'Welcome!'\n"
 )
 
 
@@ -31,16 +31,16 @@ class ProposalTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         repo = Path(folder.name)
-        self.source = repo / "greeting.js"
+        self.source = repo / "greeting.py"
         self.source.write_bytes(FIXTURE.read_bytes())
         for args in (
             ("init", "-q"),
-            ("add", "greeting.js"),
+            ("add", "greeting.py"),
             ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"),
         ):
             subprocess.run(["git", *args], cwd=repo, check=True)
         code, output, error = invoke(
-            "context", str(repo), "--file", "greeting.js",
+            "context", str(repo), "--file", "greeting.py",
             "--start-line", "1", "--end-line", "1",
             "--description", "Change the default greeting to Welcome!",
         )
@@ -63,7 +63,7 @@ class ProposalTest(unittest.TestCase):
         self.assertEqual(request["model"], "fixture-model")
         self.assertFalse(request["stream"])
         sent = json.loads(request["messages"][1]["content"])
-        self.assertEqual(sent["path"], "greeting.js")
+        self.assertEqual(sent["path"], "greeting.py")
         self.assertEqual(sent["excerpts"], self.record["excerpts"])
         return result
 
@@ -81,7 +81,7 @@ class ProposalTest(unittest.TestCase):
 
     def test_scanner_metadata_is_saved_in_proposal(self):
         metadata = {
-            "rule_id": "example-rule", "path": "greeting.js", "fingerprint": "a" * 64,
+            "rule_id": "example-rule", "path": "greeting.py", "fingerprint": "a" * 64,
             "scan_root": ".", "provenance": {
                 "commit_sha": self.record["revision"], "working_tree": "clean",
                 "scanner_version": "1.187.0", "ruleset_sha256": "b" * 64,
@@ -92,14 +92,14 @@ class ProposalTest(unittest.TestCase):
         self.context.write_text(json.dumps(self.record))
         code, output, error = self.propose(json.dumps({
             "rationale": "Update the greeting.", "manual_review": None,
-            "replacement": {"start_line": 1, "end_line": 1, "lines": ["export const greeting = 'Welcome!';"]},
+            "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
         }))
         self.assertEqual(code, 0, error)
         proposal = json.loads(output)
         self.assertEqual(proposal["finding_origin"], "scanner")
         self.assertEqual(proposal["scan_finding"], metadata)
         self.assertTrue(proposal["diff"].endswith("\n"))
-        self.assertIn("+export const greeting = 'Welcome!';", proposal["diff"])
+        self.assertIn("+greeting = 'Welcome!'", proposal["diff"])
 
     def test_scanner_replacement_cannot_edit_outside_excerpt(self):
         self.record["finding"]["origin"] = "scanner"
@@ -124,11 +124,11 @@ class ProposalTest(unittest.TestCase):
             ('{"rationale":"Missing fields"}', "Provider must return"),
             (json.dumps({
                 "rationale": "Change another file.",
-                "diff": DIFF.replace("greeting.js", "another.js"), "manual_review": None,
+                "diff": DIFF.replace("greeting.py", "another.py"), "manual_review": None,
             }), "Diff headers"),
             (json.dumps({
                 "rationale": "Append a second patch.",
-                "diff": DIFF + DIFF.replace("greeting.js", "another.js"), "manual_review": None,
+                "diff": DIFF + DIFF.replace("greeting.py", "another.py"), "manual_review": None,
             }), "Unexpected diff content"),
             (json.dumps({
                 "rationale": "Edit beyond the excerpt.",

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "base_commit": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+  "finding_origin": "manual",
+  "scan_finding": null,
+  "path": "examples/url_discovery/digest.py",
+  "provider": "control",
+  "model": "sha256",
+  "rationale": "Replace MD5 with a more secure hash algorithm like SHA256.",
+  "diff": "--- a/examples/url_discovery/digest.py\n+++ b/examples/url_discovery/digest.py\n@@ -4,4 +4,4 @@\n \n \n def artifact_digest(payload: bytes) -> str:\n-    return hashlib.md5(payload).hexdigest()\n+    return hashlib.sha256(payload).hexdigest()\n",
+  "manual_review": null,
+  "source": {
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "ref": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
+  }
+}

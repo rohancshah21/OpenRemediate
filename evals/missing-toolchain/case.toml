@@ -1,21 +1,19 @@
 [fixture]
 url = "https://github.com/rohancshah21/OpenRemediate.git"
-revision = "377a8a371a6c212915c625b79e6a4fbc3d1f65a5"
+revision = "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
 
 [issue]
-path = "tests/fixtures/greeting.js"
-start = 1
-end = 1
-description = "Change the default greeting to Welcome!"
-proposal_format = "unified_diff"
+path = "examples/url_discovery/digest.py"
+start = 7
+end = 7
+description = "Use SHA-256 for the artifact digest."
+proposal_format = "structured_line_edit"
 
 [check]
 command = ["openremediate-missing-validation-tool"]
 
-[check.base.greeting]
+[check.base.digest]
 status = "failed"
-value = "hello"
 
-[check.patched.greeting]
+[check.patched.digest]
 status = "passed"
-value = "Welcome!"

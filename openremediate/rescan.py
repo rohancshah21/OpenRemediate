@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 
 from .context import relative_path
 from .scanner import SemgrepScanner
-from .source_profile import PUBLIC_PROFILE, RULE_REVISION
+from .source_profile import PUBLIC_PROFILE
 
 
 HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
@@ -88,8 +88,8 @@ class FindingRescan:
             raise ValueError("Recorded scan directory is outside the disposable checkout.")
         profile = finding["provenance"].get("source_profile")
         if profile not in {None, PUBLIC_PROFILE}:
-            raise ValueError("Recorded Semgrep profile is not installed in this CLI.")
-        scanner = SemgrepScanner(target, env=self.env, profile=profile)
+            raise ValueError("Recorded Semgrep profile is unavailable. Scan the Python checkout again with the current profile.")
+        scanner = SemgrepScanner(target, env=self.env)
         evidence, findings = scanner.scan_files(
             expected=finding["provenance"], required_path=file, include_suppressed=True,
         )
@@ -157,7 +157,7 @@ class FindingRescan:
             ),
             "suppression_added": suppression_added,
             **({"source_profile": {
-                "name": PUBLIC_PROFILE, "rules_revision": RULE_REVISION,
+                "name": PUBLIC_PROFILE,
                 **{key: finding["provenance"][key] for key in ("scanner_version", "ruleset_sha256")},
                 "files_scanned": {"base": base_files, "patched": patched_files},
             }} if finding["provenance"].get("source_profile") == PUBLIC_PROFILE else {}),

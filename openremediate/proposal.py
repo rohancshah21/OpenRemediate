@@ -5,7 +5,7 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
-from .context import MAX_EXCERPT_LINES, MAX_LINE_CHARS, bounded_text, relative_path
+from .context import MAX_EXCERPT_LINES, MAX_LINE_CHARS, bounded_text, python_path
 
 
 MAX_CONTEXT_BYTES = 128 * 1024
@@ -37,7 +37,7 @@ For example, a one-line fix at line 7 has this response shape:
 {"rationale":"Use a positive timeout.","replacement":{"start_line":7,"end_line":7,"lines":["    timeout = 5"]},"manual_review":null}
 Use inclusive line numbers within the supplied complete lines and preserve the source indentation
 in each replacement line. Omit diff markers and unchanged surrounding lines.
-When binding SQL parameters, use a plain string for static SQL and pass values separately."""
+Focus on the observed diagnostic and preserve unrelated behavior."""
 LINE_EDIT_PROPERTIES = {
     "rationale": {"type": "string"},
     "replacement": {
@@ -55,7 +55,7 @@ LINE_EDIT_PROPERTIES = {
 
 
 def proposal_path(value):
-    path = relative_path(value).as_posix()
+    path = python_path(value).as_posix()
     if not re.fullmatch(r"[A-Za-z0-9._/-]+", path):
         raise ValueError("Proposals require a file path using letters, digits, dots, underscores, or hyphens.")
     if any(part.lower() == ".git" for part in path.split("/")):

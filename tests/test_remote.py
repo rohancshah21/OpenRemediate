@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -22,12 +21,12 @@ class PublicIssueTest(unittest.TestCase):
         self.source = self.workspace / "upstream"
         self.source.mkdir()
         self.git("init", "-q")
-        greeting = self.source / "greeting.js"
+        greeting = self.source / "greeting.py"
         greeting.write_bytes(FIXTURE.read_bytes())
         self.commit("Original greeting")
         self.original = self.git("rev-parse", "HEAD").strip()
         self.git("tag", "original")
-        greeting.write_text("export const greeting = 'newer commit';\n")
+        greeting.write_text("greeting = 'newer commit'\n")
         self.commit("Newer greeting")
         self.head = self.git("rev-parse", "HEAD").strip()
         self.output = self.workspace / "artifacts"
@@ -36,7 +35,7 @@ class PublicIssueTest(unittest.TestCase):
         return subprocess.check_output(["git", *args], cwd=self.source, text=True)
 
     def commit(self, message):
-        self.git("add", "greeting.js")
+        self.git("add", "greeting.py")
         self.git(
             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "-qm", message,
@@ -62,7 +61,7 @@ class PublicIssueTest(unittest.TestCase):
             patch("openremediate.proposal.OllamaProvider.request", return_value=result) as provider,
         ):
             reply = invoke(
-                "from-url", url, "--file", "greeting.js", "--start-line", "1", "--end-line", "1",
+                "from-url", url, "--file", "greeting.py", "--start-line", "1", "--end-line", "1",
                 "--description", "Change the greeting to Welcome!", "--model", "fixture-model",
                 "--provider", "ollama", "--output-dir", str(self.output), *extra,
             )
@@ -114,7 +113,7 @@ class PublicIssueTest(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def test_scan_url_returns_empty_report_and_rejects_missing_selection(self):
-        scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["greeting.js"]}
+        scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["greeting.py"]}
         with (
             self.local_transport(),
             patch("openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner, [])),
@@ -125,7 +124,7 @@ class PublicIssueTest(unittest.TestCase):
             report = json.loads(output)
             self.assertEqual(report["findings"], [])
             self.assertEqual(report["scanner"]["status"], "completed")
-            self.assertEqual(report["scanner"]["files_scanned"], ["greeting.js"])
+            self.assertEqual(report["scanner"]["files_scanned"], ["greeting.py"])
             self.assertEqual(report["provenance"]["commit_sha"], self.original)
             self.assertEqual(report["source"], {"url": PUBLIC_URL, "ref": "refs/tags/original"})
             report_path = self.workspace / "scan.json"
@@ -155,7 +154,7 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(report["scanner"]["status"], "failed")
             self.assertIn("fixture failure", report["scanner"]["diagnostic"])
 
-            self.git("rm", "greeting.js")
+            self.git("rm", "greeting.py")
             (self.source / "main.rs").write_text("fn main() {}\n")
             self.git("add", "main.rs")
             self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -167,92 +166,16 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(report["scanner"]["skipped_scope"], [{"path": "main.rs", "reason": "unsupported_file"}])
             self.assertEqual(scanner.call_count, 1)
 
-    def test_scan_url_reports_dependency_findings_and_rust_source_coverage(self):
-        self.git("rm", "greeting.js")
-        (self.source / "main.rs").write_text("fn main() {}\n")
-        (self.source / "Cargo.lock").write_text("version = 3\n")
-        self.git("add", "main.rs", "Cargo.lock")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "Rust fixture")
-        advisory = {"kind": "dependency", "analyzer": "osv-scanner", "fingerprint": "a" * 64, "path": "Cargo.lock",
-                    "package": "fixture", "resolved_version": "1.0", "advisory": "TEST-1", "rule_id": "TEST-1"}
-        with self.local_transport(), patch(
-            "openremediate.dependencies.CargoAdvisoryScan._scan",
-            return_value=({"status": "completed", "scanner_version": "2.3.3"}, [advisory]),
-        ), patch("openremediate.proposal.OllamaProvider.request") as model:
-            code, output, error = invoke("scan-url", PUBLIC_URL)
-            self.assertEqual(code, 0, error)
-            report = json.loads(output)
-            self.assertEqual(report["findings"], [advisory])
-            self.assertEqual(report["scanner"]["status"], "unsupported")
-            self.assertEqual(report["scanner"]["rust_source"]["status"], "unsupported")
-            self.assertEqual(report["dependencies"]["status"], "completed")
-            report_path = self.workspace / "dependencies.json"
-            report_path.write_text(output)
-            code, _, error = invoke(
-                "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", advisory["fingerprint"],
-                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
-            )
-            self.assertEqual(code, 2)
-            self.assertIn("does not support source proposals", error)
-            model.assert_not_called()
-
-    def test_ruff_discovery_flows_through_triage_proposal_and_replay(self):
-        ruff = shutil.which("ruff")
-        if not ruff or subprocess.check_output([ruff, "--version"], text=True).strip() != "ruff 0.17.7":
-            self.skipTest("Install ruff==0.17.7 to test native Ruff URL discovery.")
-        (self.source / "maintenance.py").write_text("import math\n\nvalue = 3\n")
-        self.git("add", "maintenance.py")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "Unused import fixture")
-        scanner_record = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["maintenance.py"]}
-        with self.local_transport(), patch(
-            "openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner_record, []),
-        ):
-            code, output, error = invoke("scan-url", PUBLIC_URL, "--ref", "HEAD")
-        self.assertEqual(code, 0, error)
-        report = json.loads(output)
-        self.assertEqual(report["ruff"]["status"], "completed")
-        finding, = report["findings"]
-        self.assertEqual((finding["analyzer"], finding["rule_id"]), ("ruff", "F401"))
-        report_path = self.workspace / "ruff-scan.json"
-        report_path.write_text(output)
-        fingerprint = finding["fingerprint"]
-        response = {"ranked": [{"fingerprint": fingerprint, "explanation": "math is unused.",
-                                "repair_scope": "Remove one import.",
-                                "check": "Rerun the recorded analyzer in the checked scope."}]}
-        with self.local_transport(), patch(
-            "openremediate.proposal.OllamaProvider.request_structured", return_value=response,
-        ) as triage:
-            code, output, error = invoke("triage", str(report_path), "--model", "fixture-model")
-            self.assertEqual(code, 0, error)
-            self.assertEqual(json.loads(output)["ranked"], response["ranked"])
-            self.assertEqual(triage.call_args.args[0]["findings"][0]["excerpts"][0]["text"], "import math")
-            response["ranked"][0]["fingerprint"] = "0" * 64
-            code, _, error = invoke("triage", str(report_path), "--model", "fixture-model")
-            self.assertEqual(code, 2)
-            self.assertIn("unknown or repeated fingerprint", error)
-
-        with self.local_transport(), patch("openremediate.proposal.OllamaProvider.request", return_value={
-            "rationale": "Remove the unused import.", "manual_review": None,
-            "replacement": {"start_line": 1, "end_line": 1, "lines": []},
-        }):
-            code, output, error = invoke(
-                "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", fingerprint,
-                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
-            )
-        self.assertEqual(code, 0, error)
-        result = json.loads(output)
-        self.assertEqual(result["validation"]["verification"]["status"], "verified")
-        self.assertEqual(result["validation"]["analyzer_recipe"]["analyzer"], "ruff")
-        code, output, error = invoke("replay", str(self.source), result["bundle"])
-        self.assertEqual(code, 0, error)
-        self.assertEqual(json.loads(output)["verification"]["status"], "verified")
+    def test_non_python_source_fails_before_model_request(self):
+        (reply, model) = self.run_public_issue({}, "--file", "greeting.js")
+        self.assertEqual(reply[:2], (2, ""))
+        self.assertIn("ending in .py or .pyi", reply[2])
+        model.assert_not_called()
 
     def test_scan_report_selection_fetches_the_recorded_commit(self):
         fingerprint = "a" * 64
         finding = {
-            "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.js", "analyzer": "semgrep",
+            "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.py", "analyzer": "semgrep",
             "start": {"line": 1}, "end": {"line": 1}, "message": "Update the original greeting.",
         }
         report_path = self.workspace / "scan.json"
@@ -267,7 +190,7 @@ class PublicIssueTest(unittest.TestCase):
             self.local_transport(),
             patch("openremediate.proposal.OllamaProvider.request", return_value={
                 "rationale": "Update the greeting.", "manual_review": None,
-                "replacement": {"start_line": 1, "end_line": 1, "lines": ["export const greeting = 'Welcome!';"]},
+                "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
             }) as provider,
             patch("openremediate.scanner.SemgrepScanner.version", return_value="test"),
             patch("openremediate.scanner.SemgrepScanner.scan_files",

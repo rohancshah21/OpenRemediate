@@ -12,6 +12,3 @@ openremediate = "openremediate.cli:main"
 
 [tool.setuptools]
 packages = ["openremediate"]
-
-[tool.setuptools.package-data]
-openremediate = ["rules.yml"]
