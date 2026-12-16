@@ -1,0 +1,24 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "ec582a6e050a4c5eb1383005bf54d42b8169397c"
+
+[issue]
+path = "examples/transport.py"
+description = "Score a repair for disabled TLS certificate verification."
+
+[scan]
+ruleset_sha256 = "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76"
+rule = "python.lang.security.unverified-ssl-context.unverified-ssl-context"
+
+[score]
+expected = "repair"
+require_discovery = true
+
+[check]
+command = ["python3", "/tests/case/check.py"]
+
+[check.base.tls]
+status = "failed"
+
+[check.patched.tls]
+status = "passed"

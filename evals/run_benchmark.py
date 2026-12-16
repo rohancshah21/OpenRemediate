@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 from harbor_eval import ROOT, EvalCase, HarborEval
@@ -46,10 +47,15 @@ class Benchmark:
             counts[category] += 1
             results[name] = result
 
-        summary = {"schema_version": 1, "counts": counts, "cases": results}
+        discovery = Counter(item["discovery"]["status"] for item in results.values())
+        verification = Counter(item["verification"]["status"] for item in results.values())
+        summary = {"schema_version": 2, "counts": counts, "discovery": dict(discovery),
+                   "verification": dict(verification), "cases": results}
         summary_path = self.output / "summary.json"
         summary_path.write_text(json.dumps(summary, indent=2) + "\n")
         print(json.dumps(counts, indent=2))
+        for name, item in results.items():
+            print(f"{name}  discovery={item['discovery']['status']}  verification={item['verification']['status']}")
         print(f"Benchmark summary: {summary_path}")
         return 2 if unexpected_setup else 0
 
@@ -72,18 +78,23 @@ class Benchmark:
             evaluation.require_harbor()
             score = evaluation.score()
             artifacts = score.artifacts.relative_to(self.output)
+            evidence = json.loads((score.artifacts / "outcome.json").read_text())
             result = {
                 "outcome": score.status,
                 "score": score.reward,
                 "proposal": str(Path(name) / "proposal.json") if proposal is not None else None,
                 "validation_report": str(artifacts / "validation.json"),
                 "harbor_reward": str(artifacts / "reward.txt"),
+                "discovery": evidence["discovery"],
+                "verification": evidence["verification"],
             }
             if proposal is not None:
                 result.update(provider=proposal["provider"], model=proposal["model"])
             scan_report = score.artifacts / "scan.json"
             if scan_report.is_file():
                 result["scan_report"] = str(artifacts / scan_report.name)
+            if (score.artifacts / "review.json").is_file():
+                result["review_report"] = str(artifacts / "review.json")
             if score.reason:
                 result["reason"] = score.reason
             return result
@@ -95,6 +106,8 @@ class Benchmark:
             return {
                 "outcome": "setup_error", "score": None, "reason": str(error),
                 "validation_report": str(report.relative_to(self.output)),
+                "discovery": {"status": "unavailable"},
+                "verification": {"status": "unavailable"},
             }
 
 

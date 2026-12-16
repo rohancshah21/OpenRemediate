@@ -1,0 +1,26 @@
+[fixture]
+url = "https://github.com/rohancshah21/OpenRemediate.git"
+revision = "333ad623bb17298a823af6bfda743cd400fe5b54"
+
+[issue]
+path = "tests/fixtures/review_tenant/documents.py"
+description = "Score a two-file repair for the tenant authorization boundary."
+allow_files = ["tests/fixtures/review_tenant/policy.py"]
+
+[review]
+index = 0
+evidence = "review.json"
+paths = ["tests/fixtures/review_tenant/documents.py", "tests/fixtures/review_tenant/policy.py"]
+
+[score]
+expected = "repair"
+require_verified = true
+
+[check]
+command = ["python3", "/tests/case/check.py"]
+
+[check.base.tenant_boundary]
+status = "failed"
+
+[check.patched.tenant_boundary]
+status = "passed"

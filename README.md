@@ -42,4 +42,4 @@ Scan reports identify the commit, scanner version, ruleset digest, files checked
 
 ## Evals
 
-The Harbor benchmark checks Python discovery, verified repair, abstention, clean input, and a missing validation executable. It also tracks a held-out Click regression. With Docker Compose running, install `harbor==0.28.0` and use `python evals/run_benchmark.py --output-dir <new-directory>`. The run saves `summary.json` and per-case evidence. Run `python3 tests/verify_scanner.py` for the scanner and bundle smoke test.
+The Harbor benchmark covers weak hashing, TLS certificate verification, cross-file tenant authorization, abstention, clean input, and a missing validation executable. It also tracks a held-out Click regression. With Docker Compose running, install `harbor==0.28.0` and use `python evals/run_benchmark.py --output-dir <new-directory>`. The run records discovery and verification separately in `summary.json` and saves scanner output, saved model evidence, and validation reports. The Docker verifier scores saved proposals with Ollama offline. Run `python3 tests/verify_scanner.py` for the scanner and bundle smoke test.

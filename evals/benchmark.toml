@@ -17,3 +17,11 @@ expected_setup_diagnostic = "No such file or directory: 'openremediate-missing-v
 [[samples]]
 case = "url-source-repair"
 proposal = "controls/qwen.json"
+
+[[samples]]
+case = "tls-default"
+proposal = "controls/qwen.json"
+
+[[samples]]
+case = "tenant-boundary"
+proposal = "controls/repair.json"

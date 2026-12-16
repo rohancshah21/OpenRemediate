@@ -78,11 +78,8 @@ class EvalCase:
         )
         ruleset_sha256 = self.config.get("scan", {}).get("ruleset_sha256")
         if ruleset_sha256 is not None:
-            shutil.copytree(ROOT.parent / "openremediate", environment / "openremediate",
-                            ignore=shutil.ignore_patterns("__pycache__"))
             with (environment / "Dockerfile").open("a") as dockerfile:
                 dockerfile.write(
-                    '\nCOPY openremediate /opt/openremediate/openremediate\n'
                     'ENV OPENREMEDIATE_RULE_CACHE=/opt/source-rule-cache\n'
                     f'ENV OPENREMEDIATE_RULESET_SHA256={ruleset_sha256}\n'
                     'RUN python3 -c "'
@@ -157,6 +154,10 @@ class HarborEval:
                 if len(matches) != 1:
                     raise ValueError("Expected to discover exactly one matching source diagnostic.")
                 selection = ["--report", str(report_path), "--fingerprint", matches[0]["fingerprint"]]
+            elif "review" in self.case.config:
+                review = self.case.config["review"]
+                selection = ["--review-report", str(self.case.path / "tests" / review["evidence"]),
+                             "--finding-index", str(review["index"])]
             else:
                 selection = [
                     "--file", issue["path"], "--start-line", str(issue["start"]), "--end-line", str(issue["end"]),
@@ -168,7 +169,8 @@ class HarborEval:
             if proposal_format == "structured_line_edit":
                 command = [sys.executable, str(SHARED / "generate_proposal.py"), str(context_path), model]
             elif proposal_format == "unified_diff":
-                command = [*cli, "propose", str(context_path), "--provider", "ollama", "--model", model]
+                command = [*cli, "propose", str(context_path), "--provider", "ollama", "--model", model,
+                           *(arg for path in issue.get("allow_files", []) for arg in ("--allow-file", path))]
             else:
                 raise ValueError(f"Unknown proposal format: {proposal_format}")
 
