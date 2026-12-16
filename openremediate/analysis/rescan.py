@@ -3,7 +3,7 @@ import subprocess
 from collections import Counter
 from pathlib import PurePosixPath
 
-from .context import relative_path
+from openremediate.scope import relative_path
 from .scanner import SemgrepScanner
 from .source_profile import PUBLIC_PROFILE
 

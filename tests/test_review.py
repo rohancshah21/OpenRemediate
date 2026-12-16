@@ -39,7 +39,7 @@ class ReviewTest(unittest.TestCase):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
         self.revision = self.git("rev-parse", "HEAD")
         self.scan = self.root / "scan.json"
-        local = patch("openremediate.proposal.OllamaProvider._post", return_value={"model_info": {"family": "fixture"}})
+        local = patch("openremediate.repair.proposal.OllamaProvider._post", return_value={"model_info": {"family": "fixture"}})
         self.ollama = local.start()
         self.addCleanup(local.stop)
 
@@ -64,7 +64,7 @@ class ReviewTest(unittest.TestCase):
         self.scan_report()
         (self.checkout / "documents.py").write_text("raise RuntimeError('working tree only')\n")
         status = self.git("status", "--porcelain")
-        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={
             "candidates": [candidate(fingerprint=FINGERPRINT)],
         }) as model:
             code, report, error = self.review("--report", str(self.scan))
@@ -89,7 +89,7 @@ class ReviewTest(unittest.TestCase):
 
     def test_review_merges_a_unique_location_overlap_without_a_model_reference(self):
         self.scan_report()
-        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={
             "candidates": [candidate()],
         }):
             code, report, error = self.review("--report", str(self.scan))
@@ -98,7 +98,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(finding["sources"][1]["matched_by"], "location_overlap")
 
     def test_review_rejects_unsupplied_citations_and_mismatched_scan_revision(self):
-        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={
             "candidates": [candidate(path="elsewhere.py")],
         }) as model:
             code, report, _ = self.review()
@@ -113,7 +113,7 @@ class ReviewTest(unittest.TestCase):
             model.assert_not_called()
 
     def test_review_reports_modules_skipped_by_the_limit(self):
-        with patch("openremediate.review.OllamaProvider.request_structured", return_value={"candidates": []}):
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={"candidates": []}):
             code, report, error = self.review("--max-modules", "1")
         self.assertEqual(code, 0, error)
         self.assertEqual([item["path"] for item in report["reviewed_modules"]], ["documents.py"])

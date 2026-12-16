@@ -5,8 +5,9 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
-from .context import MAX_EXCERPT_LINES, bounded_text, python_path
-from .related import MAX_LINE_CHARS, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, RELATIONSHIPS
+from openremediate.findings.context import MAX_EXCERPT_LINES, bounded_text
+from openremediate.scope import python_path
+from openremediate.findings.related import MAX_LINE_CHARS, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, RELATIONSHIPS
 
 
 MAX_CONTEXT_BYTES = 128 * 1024

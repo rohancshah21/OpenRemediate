@@ -6,11 +6,11 @@ import re
 from collections import defaultdict, deque
 from pathlib import Path
 
-from .context import ScanReport, bounded_text, python_path
-from .proposal import OllamaProvider
+from .context import ScanReport, bounded_text
+from openremediate.repair.proposal import OllamaProvider
 from .related import MAX_LINE_CHARS, Module, excerpt_lines, module_names
-from .repository import GitRepository
-from .scope import is_python_source
+from openremediate.repository import GitRepository
+from openremediate.scope import is_python_source, python_path
 
 
 MAX_MODULES_PER_BATCH = 4

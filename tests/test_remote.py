@@ -58,7 +58,7 @@ class PublicIssueTest(unittest.TestCase):
     def run_public_issue(self, result, *extra, url=PUBLIC_URL):
         with (
             self.local_transport(),
-            patch("openremediate.proposal.OllamaProvider.request", return_value=result) as provider,
+            patch("openremediate.repair.proposal.OllamaProvider.request", return_value=result) as provider,
         ):
             reply = invoke(
                 "from-url", url, "--file", "greeting.py", "--start-line", "1", "--end-line", "1",
@@ -82,7 +82,7 @@ class PublicIssueTest(unittest.TestCase):
         self.assertEqual(bundle["validation"]["patch_application"]["status"], "applied")
         recipient = self.workspace / "recipient"
         self.git("clone", "-q", str(self.source), str(recipient))
-        with patch("openremediate.proposal.OllamaProvider.request", side_effect=AssertionError("Replay called Ollama")):
+        with patch("openremediate.repair.proposal.OllamaProvider.request", side_effect=AssertionError("Replay called Ollama")):
             code, replay, error = invoke("replay", str(recipient), report["bundle"])
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(replay)["patch_application"]["status"], "applied")
@@ -116,8 +116,8 @@ class PublicIssueTest(unittest.TestCase):
         scanner = {"scanner_version": "test", "ruleset_sha256": "0" * 64, "files_scanned": ["greeting.py"]}
         with (
             self.local_transport(),
-            patch("openremediate.scanner.SemgrepScanner.scan_files", return_value=(scanner, [])),
-            patch("openremediate.proposal.OllamaProvider.request") as provider,
+            patch("openremediate.analysis.scanner.SemgrepScanner.scan_files", return_value=(scanner, [])),
+            patch("openremediate.repair.proposal.OllamaProvider.request") as provider,
         ):
             code, output, error = invoke("scan-url", PUBLIC_URL, "--ref", "refs/tags/original")
             self.assertEqual(code, 0, error)
@@ -146,7 +146,7 @@ class PublicIssueTest(unittest.TestCase):
 
     def test_scan_url_distinguishes_failure_and_unsupported_scope(self):
         with self.local_transport(), patch(
-            "openremediate.scanner.SemgrepScanner.scan_files", side_effect=ValueError("fixture failure"),
+            "openremediate.analysis.scanner.SemgrepScanner.scan_files", side_effect=ValueError("fixture failure"),
         ) as scanner:
             code, output, _ = invoke("scan-url", PUBLIC_URL)
             self.assertEqual(code, 2)
@@ -188,12 +188,12 @@ class PublicIssueTest(unittest.TestCase):
         }))
         with (
             self.local_transport(),
-            patch("openremediate.proposal.OllamaProvider.request", return_value={
+            patch("openremediate.repair.proposal.OllamaProvider.request", return_value={
                 "rationale": "Update the greeting.", "manual_review": None,
                 "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
             }) as provider,
-            patch("openremediate.scanner.SemgrepScanner.version", return_value="test"),
-            patch("openremediate.scanner.SemgrepScanner.scan_files",
+            patch("openremediate.analysis.scanner.SemgrepScanner.version", return_value="test"),
+            patch("openremediate.analysis.scanner.SemgrepScanner.scan_files",
                   side_effect=[({}, [finding]), ({}, [])]),
         ):
             code, output, error = invoke(

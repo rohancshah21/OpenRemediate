@@ -53,7 +53,7 @@ class MultiFileRepairTest(unittest.TestCase):
                 ],
             }
             args = ("propose", str(context), "--provider", "ollama", "--model", "fixture", "--allow-file", "policy.py")
-            with patch("openremediate.proposal.OllamaProvider.request_structured", return_value=model_result):
+            with patch("openremediate.repair.proposal.OllamaProvider.request_structured", return_value=model_result):
                 code, output, error = invoke(*args)
                 self.assertEqual(code, 0, error)
                 proposal = root / "proposal.json"

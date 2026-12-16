@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from .scope import is_python_source
+from openremediate.scope import is_python_source
 
 
 MAX_LINE_CHARS = 300

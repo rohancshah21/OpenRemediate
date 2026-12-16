@@ -5,15 +5,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from .bundle import ValidationBundle
-from .context import ContextBuilder, ScanReport, python_path
-from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
-from .repository import GitRepository
-from .rescan import SCAN_ERRORS
-from .scanner import SemgrepScanner
-from .scope import is_python_source
-from .source_profile import PUBLIC_PROFILE
-from .validation import ValidationService
+from openremediate.repair.bundle import ValidationBundle
+from openremediate.findings.context import ContextBuilder, ScanReport
+from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
+from openremediate.repository import GitRepository
+from openremediate.analysis.rescan import SCAN_ERRORS
+from openremediate.analysis.scanner import SemgrepScanner
+from openremediate.scope import is_python_source, python_path
+from openremediate.analysis.source_profile import PUBLIC_PROFILE
+from openremediate.repair.validation import ValidationService
 
 
 class PublicGitSource:

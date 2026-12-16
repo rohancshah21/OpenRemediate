@@ -52,7 +52,7 @@ class ProposalTest(unittest.TestCase):
     def propose(self, response_text):
         body = json.dumps({"done": True, "message": {"content": response_text}}).encode()
         response = Mock(status=200, read=io.BytesIO(body).read)
-        with patch("openremediate.proposal.HTTPConnection") as provider:
+        with patch("openremediate.repair.proposal.HTTPConnection") as provider:
             client = provider.return_value
             client.getresponse.return_value = response
             result = invoke("propose", str(self.context), "--provider", "ollama", "--model", "fixture-model")
@@ -138,7 +138,7 @@ class ProposalTest(unittest.TestCase):
 
         self.record["related_excerpts"] = [related["helper"]] * 7
         self.context.write_text(json.dumps(self.record))
-        with patch("openremediate.proposal.HTTPConnection") as provider:
+        with patch("openremediate.repair.proposal.HTTPConnection") as provider:
             code, _, error = invoke("propose", str(self.context), "--provider", "ollama", "--model", "fixture-model")
         self.assertEqual(code, 2)
         self.assertIn("context budget", error)

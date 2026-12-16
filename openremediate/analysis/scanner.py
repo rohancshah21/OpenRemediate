@@ -4,8 +4,8 @@ import os
 import subprocess
 from pathlib import PurePosixPath
 
-from .repository import GitRepository
-from .scope import PYTHON_SUFFIXES, is_python_source
+from openremediate.repository import GitRepository
+from openremediate.scope import PYTHON_SUFFIXES, is_python_source
 from .source_profile import PUBLIC_PROFILE, PublicSourceProfile
 
 

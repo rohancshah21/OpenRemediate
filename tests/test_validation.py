@@ -47,7 +47,7 @@ class ValidationTest(unittest.TestCase):
         args = ("--check", *check) if check is not None else ()
         before = (self.git("status", "--porcelain"), self.source.read_bytes())
         with patch(
-            "openremediate.proposal.HTTPConnection",
+            "openremediate.repair.proposal.HTTPConnection",
             side_effect=AssertionError("Validation must work with Ollama unavailable."),
         ):
             code, stdout, stderr = invoke("validate", str(self.checkout), str(self.proposal), *args)

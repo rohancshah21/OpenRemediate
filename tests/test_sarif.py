@@ -61,7 +61,7 @@ class SarifTest(unittest.TestCase):
         self.assertEqual(record["excerpts"][0]["text"], "import math")
         context_path = self.root / "context.json"
         context_path.write_text(output)
-        with patch("openremediate.proposal.OllamaProvider.request", return_value={
+        with patch("openremediate.repair.proposal.OllamaProvider.request", return_value={
             "rationale": "Remove the unused import.", "manual_review": None,
             "replacement": {"start_line": 1, "end_line": 1, "lines": []},
         }) as model:
@@ -96,7 +96,7 @@ class SarifTest(unittest.TestCase):
         self.assertEqual(replay["analyzer_finding"], record["analyzer_finding"])
 
     def test_missing_and_outside_selections_fail_before_model(self):
-        with patch("openremediate.proposal.OllamaProvider.request") as model:
+        with patch("openremediate.repair.proposal.OllamaProvider.request") as model:
             for flags, diagnostic in (
                 ((), "requires --result-id"),
                 (("--result-id", "0:1"), "was not found"),

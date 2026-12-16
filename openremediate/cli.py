@@ -5,16 +5,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .bundle import ValidationBundle
-from .context import ContextBuilder
-from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
-from .publish import BundlePublisher
-from .remote import PublicIssueRun, PublicScan
-from .repository import GitRepository
-from .review import PythonReview
-from .scanner import SemgrepScanner
-from .triage import FindingTriage
-from .validation import ValidationService
+from openremediate.repair.bundle import ValidationBundle
+from openremediate.findings.context import ContextBuilder
+from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
+from openremediate.workflows.publish import BundlePublisher
+from openremediate.workflows.remote import PublicIssueRun, PublicScan
+from openremediate.repository import GitRepository
+from openremediate.findings.review import PythonReview
+from openremediate.analysis.scanner import SemgrepScanner
+from openremediate.findings.triage import FindingTriage
+from openremediate.repair.validation import ValidationService
 
 
 class OpenRemediateCLI:

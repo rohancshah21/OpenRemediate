@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from openremediate.bundle import ValidationBundle
-from openremediate.proposal import SavedProposal
-from openremediate.publish import BundlePublisher, GitHub, GitHubError
+from openremediate.repair.bundle import ValidationBundle
+from openremediate.repair.proposal import SavedProposal
+from openremediate.workflows.publish import BundlePublisher, GitHub, GitHubError
 from openremediate.repository import GitRepository
-from openremediate.validation import ValidationService
+from openremediate.repair.validation import ValidationService
 
 from test_proposal import DIFF, FIXTURE, invoke
 

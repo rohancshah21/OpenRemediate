@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .context import ContextBuilder, ScanReport, bounded_text
-from .proposal import OllamaProvider
-from .remote import PublicGitSource
+from openremediate.repair.proposal import OllamaProvider
+from openremediate.workflows.remote import PublicGitSource
 
 
 INSTRUCTIONS = """Rank the provided findings by observed evidence, limited repair scope, and available checks.

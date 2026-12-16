@@ -4,8 +4,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from .repository import GitRepository
-from .rescan import FindingRescan
+from openremediate.repository import GitRepository
+from openremediate.analysis.rescan import FindingRescan
 from .verification import verification_verdict
 
 
