@@ -95,9 +95,27 @@ class OllamaProvider:
                 "additionalProperties": False,
             },
         }
+        body = self._post("/api/chat", payload)
+        try:
+            if body["done"] is not True or body.get("done_reason") == "length":
+                raise ValueError("Ollama did not complete the response.")
+            return json.loads(body["message"]["content"])
+        except (KeyError, TypeError, json.JSONDecodeError) as error:
+            raise ValueError("Malformed Ollama response.") from error
+
+    def require_local_model(self):
+        details = self._post("/api/show", {"model": self.model})
+        if not isinstance(details, dict):
+            raise ValueError("Ollama did not supply model metadata for local review.")
+        if details.get("remote_host") or details.get("remote_model"):
+            raise ValueError("Review requires a locally installed Ollama model.")
+        if not details.get("model_info"):
+            raise ValueError("Ollama did not supply model metadata for local review.")
+
+    def _post(self, endpoint, payload):
         try:
             with closing(HTTPConnection("127.0.0.1", 11434, timeout=180)) as client:
-                client.request("POST", "/api/chat", json.dumps(payload), {"Content-Type": "application/json"})
+                client.request("POST", endpoint, json.dumps(payload), {"Content-Type": "application/json"})
                 response = client.getresponse()
                 if response.status == 404:
                     raise ValueError(f"Ollama model {self.model!r} is unavailable. Pull it with Ollama first.")
@@ -109,11 +127,8 @@ class OllamaProvider:
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ValueError("Ollama response exceeds the size limit.")
         try:
-            body = json.loads(raw)
-            if body["done"] is not True or body.get("done_reason") == "length":
-                raise ValueError("Ollama did not complete the response.")
-            return json.loads(body["message"]["content"])
-        except (KeyError, TypeError, json.JSONDecodeError) as error:
+            return json.loads(raw)
+        except (UnicodeError, json.JSONDecodeError) as error:
             raise ValueError("Malformed Ollama response.") from error
 
 

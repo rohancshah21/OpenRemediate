@@ -1,0 +1,127 @@
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_proposal import invoke
+
+
+FIXTURE = Path(__file__).with_name("fixtures") / "review_tenant"
+FINGERPRINT = "a" * 64
+
+
+def candidate(path="documents.py", start=7, *, fingerprint=None):
+    return {
+        "title": "Document tenant check uses the same tenant twice",
+        "explanation": "The document service supplies the authenticated tenant for both sides of the policy check.",
+        "assumptions": ["The document may belong to a different tenant."],
+        "confidence": "high",
+        "citations": [
+            {"path": path, "start_line": start, "end_line": start},
+            {"path": "policy.py", "start_line": 4, "end_line": 5},
+        ],
+        "scanner_fingerprint": fingerprint,
+    }
+
+
+class ReviewTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.checkout = self.root / "fixture"
+        shutil.copytree(FIXTURE, self.checkout)
+        self.git("init", "-q")
+        self.git("add", "documents.py", "policy.py")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+        self.revision = self.git("rev-parse", "HEAD")
+        self.scan = self.root / "scan.json"
+        local = patch("openremediate.proposal.OllamaProvider._post", return_value={"model_info": {"family": "fixture"}})
+        self.ollama = local.start()
+        self.addCleanup(local.stop)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.checkout, text=True).strip()
+
+    def review(self, *args):
+        code, output, error = invoke("review", str(self.checkout), "--model", "fixture-model", *args)
+        return code, json.loads(output) if output else None, error
+
+    def scan_report(self, *, revision=None):
+        self.scan.write_text(json.dumps({
+            "schema_version": 2,
+            "provenance": {"commit_sha": revision or self.revision, "working_tree": "clean", "scan_root": "."},
+            "findings": [{
+                "fingerprint": FINGERPRINT, "rule_id": "fixture-tenant-check", "path": "documents.py",
+                "message": "Suspicious tenant check.", "start": {"line": 7}, "end": {"line": 7},
+            }],
+        }))
+
+    def test_review_reads_pinned_imports_and_merges_overlapping_sources(self):
+        self.scan_report()
+        (self.checkout / "documents.py").write_text("raise RuntimeError('working tree only')\n")
+        status = self.git("status", "--porcelain")
+        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+            "candidates": [candidate(fingerprint=FINGERPRINT)],
+        }) as model:
+            code, report, error = self.review("--report", str(self.scan))
+        self.assertEqual(code, 0, error)
+        self.assertEqual(self.git("status", "--porcelain"), status)
+        self.assertEqual(report["revision"], self.revision)
+        self.assertEqual(
+            {(item["path"], item["batch"]) for item in report["reviewed_modules"]},
+            {("documents.py", 1), ("policy.py", 1)},
+        )
+        self.assertEqual(report["skipped_modules"], [])
+        finding, = report["findings"]
+        self.assertEqual([source["kind"] for source in finding["sources"]], ["scanner", "ollama"])
+        self.assertEqual(finding["sources"][0]["finding"]["fingerprint"], FINGERPRINT)
+        self.assertEqual(finding["sources"][1]["matched_by"], "scanner_reference")
+        evidence = finding["sources"][1]["candidate"]["citations"]
+        self.assertIn("can_read_document(request_tenant, request_tenant)", evidence[0]["excerpts"][0]["text"])
+        self.assertEqual(evidence[1]["excerpts"][1]["text"], "    return request_tenant == document_tenant")
+        request = model.call_args.args[0]
+        self.assertEqual([item["path"] for item in request["modules"]], ["documents.py", "policy.py"])
+        self.assertEqual(request["scanner_findings"][0]["fingerprint"], FINGERPRINT)
+
+    def test_review_merges_a_unique_location_overlap_without_a_model_reference(self):
+        self.scan_report()
+        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+            "candidates": [candidate()],
+        }):
+            code, report, error = self.review("--report", str(self.scan))
+        self.assertEqual(code, 0, error)
+        finding, = report["findings"]
+        self.assertEqual(finding["sources"][1]["matched_by"], "location_overlap")
+
+    def test_review_rejects_unsupplied_citations_and_mismatched_scan_revision(self):
+        with patch("openremediate.review.OllamaProvider.request_structured", return_value={
+            "candidates": [candidate(path="elsewhere.py")],
+        }) as model:
+            code, report, _ = self.review()
+            self.assertEqual((code, report["status"], report["findings"]), (2, "failed", []))
+            self.assertIn("outside the supplied lines", report["failure"]["diagnostic"])
+            self.assertEqual({item["reason"] for item in report["skipped_modules"]}, {"batch_failed"})
+            model.reset_mock()
+            self.scan_report(revision="0" * 40)
+            code, _, error = self.review("--report", str(self.scan))
+            self.assertEqual(code, 2)
+            self.assertIn("reviewed revision", error)
+            model.assert_not_called()
+
+    def test_review_reports_modules_skipped_by_the_limit(self):
+        with patch("openremediate.review.OllamaProvider.request_structured", return_value={"candidates": []}):
+            code, report, error = self.review("--max-modules", "1")
+        self.assertEqual(code, 0, error)
+        self.assertEqual([item["path"] for item in report["reviewed_modules"]], ["documents.py"])
+        self.assertEqual(report["skipped_modules"], [{"path": "policy.py", "reason": "module_count_limit"}])
+
+    def test_cloud_alias_is_rejected_before_sending_source(self):
+        self.ollama.return_value = {"remote_host": "https://ollama.com", "remote_model": "cloud"}
+        code, report, _ = self.review()
+        self.assertEqual((code, report["status"]), (2, "failed"))
+        self.assertIn("locally installed", report["failure"]["diagnostic"])
+        self.ollama.assert_called_once_with("/api/show", {"model": "fixture-model"})

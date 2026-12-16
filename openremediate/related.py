@@ -34,7 +34,7 @@ def _parse(lines):
         return None
 
 
-def _module_names(path):
+def module_names(path):
     parts = PurePosixPath(path).with_suffix("").parts
     if parts[-1] == "__init__":
         parts = parts[:-1]
@@ -69,7 +69,7 @@ class Module:
     tree: ast.Module
 
     def imports(self):
-        package = _module_names(self.path)[-1]
+        package = module_names(self.path)[-1]
         if PurePosixPath(self.path).stem != "__init__":
             package = package[:-1]
         bindings = {}
@@ -116,16 +116,13 @@ class CommittedRelatedContext:
         self.loaded = {}
 
     def _index(self):
-        listing = self.repository.output("ls-tree", "-r", "-l", "-z", self.revision)
-        for entry in filter(None, listing.split("\0")):
-            fields, _, path = entry.partition("\t")
-            mode, kind, object_id, size = fields.split()
-            if kind != "blob" or mode not in {"100644", "100755"} or not is_python_source(path):
+        for path, mode, object_id, size in self.repository.tree_blobs(self.revision):
+            if mode not in {"100644", "100755"} or not is_python_source(path):
                 continue
             if int(size) > MAX_CANDIDATE_BYTES or len(path) > 4096:
                 continue
             self.blobs[path] = object_id
-            for name in _module_names(path):
+            for name in module_names(path):
                 if name:
                     self.modules.setdefault(name, []).append(path)
 
@@ -160,7 +157,7 @@ class CommittedRelatedContext:
                 break
 
     def _callers_and_tests(self, primary, outer):
-        targets = {(*name, *((outer.name,) if outer else ())) for name in _module_names(primary.path) if name}
+        targets = {(*name, *((outer.name,) if outer else ())) for name in module_names(primary.path) if name}
         related = set(targets)
         paths = sorted(
             self.blobs.keys() - {primary.path},
@@ -178,7 +175,7 @@ class CommittedRelatedContext:
                 if any(name[:len(target)] == target for target in targets):
                     boundary = _enclosing(module.tree, line)
                     if boundary:
-                        related.update((*prefix, boundary[0].name) for prefix in _module_names(path) if prefix)
+                        related.update((*prefix, boundary[0].name) for prefix in module_names(path) if prefix)
                     yield self._location(module, "caller", line, boundary)
                     break
         fallback_names = {f"test_{PurePosixPath(primary.path).stem}", f"{PurePosixPath(primary.path).stem}_test"}

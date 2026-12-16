@@ -98,7 +98,10 @@ class SemgrepScanner:
         }, findings
 
     def scan(self):
-        provenance = GitRepository(self.target, env=self.env).provenance()
+        repository = GitRepository(self.target, env=self.env)
+        provenance = repository.provenance()
+        if provenance["working_tree"] != "not_git":
+            provenance["scan_root"] = self.target.relative_to(repository.root()).as_posix()
         scanner, findings = self.scan_files()
         return {
             "schema_version": 2,

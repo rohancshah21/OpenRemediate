@@ -11,6 +11,7 @@ from .proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from .publish import BundlePublisher
 from .remote import PublicIssueRun, PublicScan
 from .repository import GitRepository
+from .review import PythonReview
 from .scanner import SemgrepScanner
 from .triage import FindingTriage
 from .validation import ValidationService
@@ -37,6 +38,8 @@ class OpenRemediateCLI:
         PublicScan.add_arguments(scan_url)
         triage = commands.add_parser("triage", help="Rank discovered findings with local Ollama")
         FindingTriage.add_arguments(triage)
+        review = commands.add_parser("review", help="Review committed Python source with local Ollama")
+        PythonReview.add_arguments(review)
         publish = commands.add_parser("publish", help="Publish a reviewed bundle as a draft GitHub pull request")
         BundlePublisher.add_arguments(publish)
 
@@ -54,6 +57,8 @@ class OpenRemediateCLI:
     def _dispatch(self, args):
         if args.command == "triage":
             return FindingTriage().run(args)
+        if args.command == "review":
+            return PythonReview().run(args)
         if args.command == "publish":
             return BundlePublisher().run(args)
         if args.command == "scan-url":

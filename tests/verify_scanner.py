@@ -88,6 +88,7 @@ def verify_rescan(cli, checkout, temp, env, scan_report):
     assert metadata["path"] == "examples/url_discovery/digest.py" and metadata["scan_root"] == "examples/url_discovery"
     expected_provenance = dict(scan_report["provenance"])
     expected_provenance.pop("files_scanned")
+    expected_provenance.pop("scan_root")
     assert metadata["provenance"] == expected_provenance
 
     original = next(line["text"] for line in context["excerpts"] if line["line"] == 7)

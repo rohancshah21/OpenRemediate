@@ -36,6 +36,14 @@ class GitRepository:
     def root(self):
         return Path(self.output("rev-parse", "--show-toplevel")).resolve()
 
+    def tree_blobs(self, revision):
+        listing = self.output("ls-tree", "-r", "-l", "-z", revision)
+        for entry in filter(None, listing.split("\0")):
+            fields, _, path = entry.partition("\t")
+            mode, kind, object_id, size = fields.split()
+            if kind == "blob":
+                yield path, mode, object_id, int(size)
+
     def provenance(self):
         probe = self.run("rev-parse", "--is-inside-work-tree")
         if probe.returncode:
