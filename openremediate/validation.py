@@ -94,6 +94,10 @@ class ValidationService:
         ):
             raise ValueError("Imported analyzer finding must match the proposal's base commit and file.")
         scan_finding = proposal.record.get("scan_finding") if analyzer_finding is None else None
+        if proposal.record.get("finding_origin") == "ollama_review" and (
+            scan_finding is not None or analyzer_finding is not None or not proposal.record.get("review_finding")
+        ):
+            raise ValueError("An Ollama-only proposal requires review evidence without a scanner finding.")
         source = GitRepository(self.checkout, env=self.env, timeout=60).root()
         repository = GitRepository(source, env=self.env, timeout=60)
         resolved = repository.run("rev-parse", "--verify", f"{revision}^{{commit}}")
@@ -109,12 +113,14 @@ class ValidationService:
             base = None
             if check is not None or scan_finding is not None:
                 base = self._disposable_checkout(parent, source, "base", revision)
-            actual_diff = ""
+            actual_diffs = {}
             if applied and scan_finding is not None:
-                actual_diff = patched.output(
-                    "--literal-pathspecs", "diff", "--cached", "--unified=0",
-                    "--no-ext-diff", "--no-textconv", "--no-renames", "--text", "--", diff.path,
-                )
+                actual_diffs = {
+                    path: patched.output(
+                        "--literal-pathspecs", "diff", "--cached", "--unified=0",
+                        "--no-ext-diff", "--no-textconv", "--no-renames", "--text", "--", path,
+                    ) for path in diff.paths
+                }
             if analyzer_finding is not None:
                 scanner = {
                     "status": "skipped",
@@ -124,7 +130,7 @@ class ValidationService:
             else:
                 scanner = self.rescan.run(
                     base.path if base else None, patched.path if applied else None, scan_finding,
-                    proposal.record.get("finding_origin"), diff.path, revision, actual_diff,
+                    proposal.record.get("finding_origin"), diff.path, revision, actual_diffs,
                 )
             if check is None:
                 before = after = check_result("omitted", reason="No behavior check was supplied.")
@@ -142,6 +148,9 @@ class ValidationService:
             "diff_sha256": diff.digest(),
             "patch_application": application,
             "scanner": scanner,
+            **({"verification_basis": "behavior", "review_finding": proposal.record.get("review_finding")}
+               if proposal.record.get("finding_origin") == "ollama_review" else {}),
+            **({"files_changed": list(diff.paths)} if len(diff.paths) > 1 else {}),
             "check_command": command,
             **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
             "checks": {"base": before, "patched": after},

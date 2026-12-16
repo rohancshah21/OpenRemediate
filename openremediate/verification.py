@@ -9,6 +9,12 @@ def verification_verdict(report, *, check_required):
     if report["patch_application"]["status"] != "applied":
         reasons.append("The patch did not apply.")
 
+    if report.get("verification_basis") == "behavior":
+        if report["checks"]["base"]["status"] != "failed":
+            reasons.append("The maintainer check must fail on the base revision.")
+        if report["checks"]["patched"]["status"] != "passed":
+            reasons.append("The maintainer check must pass on the patched revision.")
+        return {"status": "unverified" if reasons else "verified", "reasons": reasons}
     if scanner["status"] != "completed":
         reasons.append(f"The {analyzer} rescan was {scanner['status']}.")
         for evidence in (scanner, scanner.get("base", {}), scanner.get("patched", {})):

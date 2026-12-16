@@ -17,7 +17,7 @@ MAX_LINES_PER_RELATED_FILE = 12
 MAX_CANDIDATE_FILES = 64
 MAX_CANDIDATE_BYTES = 64 * 1024
 DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-RELATIONSHIPS = {"enclosing", "caller", "helper", "test"}
+RELATIONSHIPS = {"enclosing", "caller", "helper", "test", "citation"}
 
 
 def excerpt_lines(lines, first, last):

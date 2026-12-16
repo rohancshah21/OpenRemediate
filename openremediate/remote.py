@@ -127,6 +127,7 @@ class PublicIssueRun:
         ContextBuilder.add_issue_arguments(parser)
         parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
+        parser.add_argument("--allow-file", action="append", default=[], help="Approve an additional Python file in the context")
         parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
         parser.add_argument("--check", nargs=argparse.REMAINDER, help="Trusted behavior check executable and arguments")
 
@@ -170,7 +171,7 @@ class PublicIssueRun:
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             context_path = workspace / "context.json"
             context_path.write_text(json.dumps(context, ensure_ascii=False), encoding="utf-8")
-            record = generator.generate(context_path)
+            record = generator.generate(context_path, args.allow_file)
             record["source"] = {"url": source.url, "ref": requested_ref}
             proposal = SavedProposal(record)
 

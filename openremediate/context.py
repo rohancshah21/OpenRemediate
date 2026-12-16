@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
-from .related import CommittedRelatedContext, excerpt_lines
+from .related import CommittedRelatedContext, excerpt_lines, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES
 from .repository import GitRepository
 from .sarif import SarifReport
 from .scope import is_python_source
@@ -98,6 +98,8 @@ class ContextBuilder:
         mode.add_argument("--report", type=Path, help="Existing v2 scan report")
         mode.add_argument("--file", help="Repository-relative file path")
         mode.add_argument("--sarif", type=Path, help="SARIF 2.1.0 analyzer report")
+        mode.add_argument("--review-report", type=Path, help="Saved local review report")
+        parser.add_argument("--finding-index", type=int, help="Zero-based index in the review report")
         parser.add_argument("--result-id", help="SARIF result GUID or RUN:RESULT")
         parser.add_argument("--revision", help="Full Git commit SHA scanned by the analyzer")
         parser.add_argument("--fingerprint", help="Finding fingerprint from the report")
@@ -122,6 +124,44 @@ class ContextBuilder:
             "end_line": args.end_line,
             "description": bounded_text(args.description, "Description", 4000),
         }
+
+    @staticmethod
+    def _review_finding(path, index):
+        if type(index) is not int or index < 0:
+            raise ValueError("--review-report requires a zero-based --finding-index.")
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("Review report exceeds the 8 MiB limit.")
+        report = json.loads(raw)
+        revision = report["revision"]
+        if report["schema_version"] != 1 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+            raise ValueError("Expected a version 1 review at a pinned commit.")
+        findings = report["findings"]
+        if index >= len(findings):
+            raise ValueError("Review finding index is out of range.")
+        sources = findings[index]["sources"]
+        if len(sources) != 1 or sources[0]["kind"] != "ollama":
+            raise ValueError("Use the original scan report for a finding with scanner evidence.")
+        candidate = sources[0]["candidate"]
+        citations = candidate["citations"]
+        if not isinstance(citations, list) or not 1 <= len(citations) <= 4:
+            raise ValueError("Review finding must have up to four source citations.")
+        locations = []
+        for citation in citations:
+            file = python_path(citation["path"]).as_posix()
+            start, end = citation["start_line"], citation["end_line"]
+            if type(start) is not int or type(end) is not int or not 1 <= start <= end or end - start >= 8:
+                raise ValueError("Invalid review citation range.")
+            locations.append({"path": file, "start_line": start, "end_line": end})
+        model = bounded_text(sources[0]["model"], "Review model", 128)
+        finding = {**locations[0], "origin": "ollama_review", "fingerprint": None, "rule_id": None,
+                   "description": bounded_text(candidate["explanation"], "Review explanation", 4000)}
+        evidence = {"model": model, "index": index, "citations": locations, "explanation": finding["description"]}
+        for field in ("title", "confidence", "assumptions"):
+            if field in candidate:
+                evidence[field] = candidate[field]
+        return revision, finding, evidence
 
     @staticmethod
     def _committed_lines(repository, revision, path):
@@ -153,11 +193,20 @@ class ContextBuilder:
         repository = GitRepository(root, env=self.env)
         scan_prefix = self.target.relative_to(root)
 
-        scan_finding = analyzer_finding = None
+        scan_finding = analyzer_finding = review_finding = None
+        review = getattr(args, "review_report", None)
+        index = getattr(args, "finding_index", None)
+        if review is None and index is not None:
+            raise ValueError("--finding-index requires --review-report.")
         sarif = getattr(args, "sarif", None)
         if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
             raise ValueError("--revision and --result-id require --sarif.")
-        if sarif is not None:
+        if review is not None:
+            if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
+                raise ValueError("Review intake takes its source location and explanation from the selected candidate.")
+            revision, finding, review_finding = self._review_finding(review, index)
+            path = finding["path"]
+        elif sarif is not None:
             if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
                 raise ValueError("Analyzer intake takes its source location and message from the selected result.")
             revision = args.revision
@@ -215,11 +264,29 @@ class ContextBuilder:
         first = max(1, start - PADDING)
         last = min(len(lines), end + PADDING, first + MAX_EXCERPT_LINES - 1)
         related = CommittedRelatedContext(repository, revision).build(path, lines, start) if include_related else []
+        if review_finding:
+            cited = []
+            for citation in review_finding["citations"][1:]:
+                file, low, high = (citation[key] for key in ("path", "start_line", "end_line"))
+                source = self._committed_lines(repository, revision, file)
+                if high > len(source):
+                    raise ValueError(f"Review citation ends beyond committed source: {file}")
+                cited.append({**citation, "relationship": "citation", "truncated": False,
+                              "excerpts": excerpt_lines(source, low, high)})
+            combined = []
+            for block in [*cited, *related]:
+                candidate = [*combined, block]
+                if (len(candidate) <= MAX_RELATED_EXCERPTS
+                        and sum(len(item["excerpts"]) for item in candidate) <= MAX_RELATED_LINES
+                        and len(json.dumps(candidate, indent=2)) <= MAX_RELATED_BYTES):
+                    combined.append(block)
+            related = combined
         return {
             "schema_version": 1,
             "revision": revision,
             "finding": {**finding, "path": path},
             "scan_finding": scan_finding,
+            **({"review_finding": review_finding} if review_finding else {}),
             **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
             "excerpts": excerpt_lines(lines, first, last),
             "excerpt_truncated": last < min(len(lines), end + PADDING),

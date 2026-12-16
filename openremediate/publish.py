@@ -10,6 +10,7 @@ from time import sleep
 from urllib.parse import quote, urlsplit
 
 from .bundle import ValidationBundle
+from .proposal import proposal_path
 from .repository import GitRepository
 
 
@@ -143,8 +144,8 @@ class PublishBranch:
         repo.output("checkout", "--quiet", "--detach", proposal.base_commit)
         patch = proposal.diff
         patch.apply(repo)
-        if repo.output("diff", "--cached", "--name-only", "-z").split("\0") != [patch.path, ""]:
-            raise ValueError("The staged patch must change exactly the file recorded in the proposal.")
+        if set(filter(None, repo.output("diff", "--cached", "--name-only", "-z").split("\0"))) != set(patch.paths):
+            raise ValueError("The staged patch must change exactly the files recorded in the proposal.")
         diff = repo.output("diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
         if not diff:
             raise ValueError("The saved proposal does not change the upstream checkout.")
@@ -235,6 +236,10 @@ class BundlePublisher:
             lines.extend(["", "Recorded replay command arguments", "", "```json", command, "```", ""])
         verification = bundle.recorded_verification
         label = "Analyzer" if "imported_analyzer" in scanner else "Semgrep"
+        if validation.get("verification_basis") == "behavior":
+            label = "Behavior"
+        for path in validation.get("files_changed", []):
+            lines.append(f"- Patched file `{proposal_path(path)}`")
         lines.append(f"- {label} verification `{status(verification)}`")
         if verification["reasons"]:
             lines.extend(("", "```text"))

@@ -70,7 +70,7 @@ class OpenRemediateCLI:
         if args.command == "replay":
             return ValidationBundle.read(args.bundle).replay(args.checkout, run_check=args.run_check)
         if args.command == "propose":
-            return ProposalGenerator(OllamaProvider(args.model)).generate(args.context), 0
+            return ProposalGenerator(OllamaProvider(args.model)).generate(args.context, args.allow_file), 0
 
         target = args.path.resolve()
         parser = self.scan_parser if args.command == "scan" else self.context_parser

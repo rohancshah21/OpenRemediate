@@ -41,17 +41,19 @@ def finding_key(finding, start, end):
     )
 
 
-def new_findings(before, after, edited_file, patch):
+def new_findings(before, after, patches):
     """Match unchanged findings, including those shifted by insertions or deletions."""
-    edits = [(int(hunk[1]), int(hunk[2] or "1")) for hunk in HUNK.finditer(patch)]
+    edits = {path: [(int(hunk[1]), int(hunk[2] or "1")) for hunk in HUNK.finditer(patch)]
+             for path, patch in patches.items()}
     remaining = Counter()
     for item in before:
         start, end = item["start"]["line"], item["end"]["line"]
-        if item["path"] == edited_file:
+        path = item["path"]
+        if path in patches:
             # A result touching rewritten lines cannot be assumed to be the same result.
-            if any(count and old <= end and start < old + count for old, count in edits):
+            if any(count and old <= end and start < old + count for old, count in edits[path]):
                 continue
-            ranges = list(projected_ranges(start, end, patch))
+            ranges = list(projected_ranges(start, end, patches[path]))
             if len(ranges) != 1:
                 continue
             start, end = ranges[0]
@@ -102,17 +104,19 @@ class FindingRescan:
             "matches": [{"start": item["start"], "end": item["end"]} for item in matches],
         }
 
-    def run(self, base, patched, finding, origin, path, revision, patch):
+    def run(self, base, patched, finding, origin, path, revision, patches):
         if finding is None:
             reason = "Contributor-reported finding." if origin == "manual" else "Proposal has no scanner metadata."
             return {"status": "skipped", "reason": reason}
 
         suppression_added = any(
             line.startswith("+") and not line.startswith("+++ b/") and NOSEM.search(line[1:])
-            for line in patch.splitlines()
+            for patch in patches.values() for line in patch.splitlines()
         )
         try:
             prefix, file = scan_scope(finding, path, revision)
+            relative_patches = {PurePosixPath(name).relative_to(prefix).as_posix(): patch
+                                for name, patch in patches.items()}
             if SemgrepScanner(base, env=self.env).version() != finding["provenance"]["scanner_version"]:
                 raise ValueError("Installed Semgrep version differs from the original scan.")
         except SCAN_ERRORS as error:
@@ -137,7 +141,7 @@ class FindingRescan:
                 if original is None:
                     after = {"status": "unknown", "reason": "The original finding was not confirmed on the base."}
                 else:
-                    ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], patch))
+                    ranges = list(projected_ranges(original["start"]["line"], original["end"]["line"], relative_patches.get(file, "")))
                     after = self.finding_outcome([
                         item for item in patched_findings
                         if item["path"] == file and item["rule_id"] == finding["rule_id"]
@@ -152,8 +156,9 @@ class FindingRescan:
             "base": before,
             "patched": after,
             "new_findings": (
-                new_findings(base_findings, patched_findings, file, patch)
-                if base_findings is not None and patched_findings is not None and base_files == patched_files else None
+                new_findings(base_findings, patched_findings, relative_patches)
+                if base_findings is not None and patched_findings is not None and base_files == patched_files
+                and (not base_files or relative_patches.keys() <= set(base_files)) else None
             ),
             "suppression_added": suppression_added,
             **({"source_profile": {
