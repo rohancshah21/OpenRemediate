@@ -213,3 +213,26 @@ class PublicIssueTest(unittest.TestCase):
         self.assertEqual(provider.call_args.args[0]["rule_id"], "fixture-rule")
         scanner = bundle["validation"]["scanner"]
         self.assertEqual((scanner["base"]["status"], scanner["patched"]["status"]), ("present", "absent"))
+
+    def test_public_repair_rejects_dirty_or_failed_scan_before_fetch(self):
+        fingerprint = "a" * 64
+        report_path = self.workspace / "invalid.json"
+        for working_tree, status in (("dirty", "completed"), ("clean", "failed")):
+            report_path.write_text(json.dumps({
+                "schema_version": 2,
+                "source": {"url": PUBLIC_URL, "ref": "HEAD"},
+                "provenance": {"commit_sha": self.original, "working_tree": working_tree},
+                "scanner": {"status": status},
+                "findings": [{
+                    "fingerprint": fingerprint, "rule_id": "fixture-rule", "path": "greeting.py",
+                    "start": {"line": 1}, "end": {"line": 1}, "message": "Use the expected default.",
+                }],
+            }))
+            with patch("openremediate.workflows.remote.PublicGitSource.fetch") as fetch:
+                code, _, error = invoke(
+                    "from-url", PUBLIC_URL, "--report", str(report_path), "--fingerprint", fingerprint,
+                    "--provider", "ollama", "--model", "fixture", "--output-dir", str(self.output),
+                )
+            self.assertEqual(code, 2)
+            self.assertIn("clean, pinned checkout", error)
+            fetch.assert_not_called()

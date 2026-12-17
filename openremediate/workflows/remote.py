@@ -146,6 +146,9 @@ class PublicIssueRun:
             raise ValueError("--ref, line range, and description are only accepted with --file.")
         report = ScanReport.read(args.report)
         selection = report.select(args.fingerprint)
+        if (selection[0].get("working_tree") != "clean"
+                or report.record.get("scanner", {}).get("status") == "failed"):
+            raise ValueError("Select a finding from a successful scan of the clean, pinned checkout.")
         recorded = report.record.get("source")
         if not isinstance(recorded, dict) or recorded.get("url") != args.url:
             raise ValueError("Use a scan-url report from the same HTTPS Git URL.")
