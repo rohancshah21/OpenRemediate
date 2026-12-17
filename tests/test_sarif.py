@@ -69,7 +69,7 @@ class SarifTest(unittest.TestCase):
                 "propose", str(context_path), "--provider", "ollama", "--model", "fixture-model",
             )
         self.assertEqual(code, 0, stderr)
-        self.assertEqual(model.call_args.kwargs, {"edit_lines": True})
+        model.assert_called_once()
         proposal = self.root / "proposal.json"
         proposal.write_text(output)
         self.assertEqual(json.loads(output)["analyzer_finding"], record["analyzer_finding"])

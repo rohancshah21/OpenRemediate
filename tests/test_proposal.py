@@ -146,13 +146,14 @@ class ProposalTest(unittest.TestCase):
 
     def test_proposal_is_reviewable_and_leaves_source_untouched(self):
         code, output, error = self.propose(json.dumps({
-            "rationale": "Update the default greeting.", "diff": DIFF, "manual_review": None,
+            "rationale": "Update the default greeting.", "manual_review": None,
+            "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
         }))
         self.assertEqual(code, 0, error)
         result = json.loads(output)
         self.assertEqual(result["base_commit"], self.record["revision"])
         self.assertEqual((result["provider"], result["model"]), ("ollama", "fixture-model"))
-        self.assertEqual(result["diff"], DIFF)
+        self.assertEqual(result["diff"], DIFF.replace("@@ -1 +1 @@", "@@ -1,1 +1,1 @@"))
         self.assertIsNone(result["manual_review"])
         self.assertEqual(self.source.read_bytes(), FIXTURE.read_bytes())
 
@@ -192,7 +193,7 @@ class ProposalTest(unittest.TestCase):
         self.record.pop("related_excerpts")
         self.context.write_text(json.dumps(self.record))
         code, output, error = self.propose(json.dumps({
-            "rationale": "More context is needed.", "diff": None, "manual_review": "Confirm the expected greeting.",
+            "rationale": "More context is needed.", "replacement": None, "manual_review": "Confirm the expected greeting.",
         }))
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)["manual_review"], "Confirm the expected greeting.")
@@ -202,16 +203,12 @@ class ProposalTest(unittest.TestCase):
             ("not JSON", "Malformed Ollama response"),
             ('{"rationale":"Missing fields"}', "Provider must return"),
             (json.dumps({
-                "rationale": "Change another file.",
-                "diff": DIFF.replace("greeting.py", "another.py"), "manual_review": None,
-            }), "Diff headers"),
+                "rationale": "Change another file.", "manual_review": None,
+                "replacement": {"path": "another.py", "start_line": 1, "end_line": 1, "lines": ["other"]},
+            }), "Replacement must contain"),
             (json.dumps({
-                "rationale": "Append a second patch.",
-                "diff": DIFF + DIFF.replace("greeting.py", "another.py"), "manual_review": None,
-            }), "Unexpected diff content"),
-            (json.dumps({
-                "rationale": "Edit beyond the excerpt.",
-                "diff": DIFF.replace("@@ -1 +1 @@", "@@ -2 +2 @@"), "manual_review": None,
+                "rationale": "Edit beyond the excerpt.", "manual_review": None,
+                "replacement": {"start_line": 2, "end_line": 2, "lines": ["replacement"]},
             }), "supplied excerpt"),
         ):
             with self.subTest(response=response):

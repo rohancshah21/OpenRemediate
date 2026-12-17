@@ -7,10 +7,11 @@ from unittest.mock import patch
 
 from openremediate.repository import GitRepository
 
-from test_proposal import DIFF, FIXTURE, invoke
+from test_proposal import FIXTURE, invoke
 
 
-PUBLIC_URL = "https://example.org/fixtures/greeting.git"
+PUBLIC_URL = "https://github.com/fixtures/greeting.git"
+ISSUE_URL = "https://github.com/fixtures/greeting/issues/42"
 
 
 class PublicIssueTest(unittest.TestCase):
@@ -62,17 +63,20 @@ class PublicIssueTest(unittest.TestCase):
         ):
             reply = invoke(
                 "from-url", url, "--file", "greeting.py", "--start-line", "1", "--end-line", "1",
-                "--description", "Change the greeting to Welcome!", "--model", "fixture-model",
+                "--description", "When I load the page it says hello. Could it say Welcome! instead?\nPlease keep the greeting on the same page.", "--model", "fixture-model",
                 "--provider", "ollama", "--output-dir", str(self.output), *extra,
             )
             return reply, provider
 
     def test_bundle_pins_requested_tag_and_replays(self):
         (code, output, error), provider = self.run_public_issue({
-            "rationale": "Update the greeting.", "diff": DIFF, "manual_review": None,
+            "rationale": "Update the greeting.", "manual_review": None,
+            "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
         }, "--ref", "refs/tags/original")
         self.assertEqual(code, 0, error)
-        self.assertIn("'hello'", provider.call_args.args[0]["excerpts"][0]["text"])
+        sent = provider.call_args.args[0]
+        self.assertIn("'hello'", sent["excerpts"][0]["text"])
+        self.assertIn("instead?\nPlease keep", sent["description"])
         report = json.loads(output)
         self.assertEqual(report["status"], "validated")
         self.assertEqual(report["base_commit"], self.original)
@@ -87,10 +91,83 @@ class PublicIssueTest(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(replay)["patch_application"]["status"], "applied")
 
+    def test_issue_only_inputs_locate_and_repair_pinned_source(self):
+        for issue_arguments in (
+            ("--description", "The greeting says hello. Could it say Welcome! instead?"),
+            ("--issue", ISSUE_URL),
+        ):
+            with (
+                self.subTest(issue_arguments=issue_arguments),
+                self.local_transport(),
+                patch("openremediate.findings.issue_location.HTTPSConnection") as github,
+                patch("openremediate.repair.proposal.OllamaProvider.request_structured") as model,
+            ):
+                response = github.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"title":"Update the greeting","body":"It says hello. Use Welcome!"}'
+                model.side_effect = [
+                    {"location": {"excerpt": 1, "start_line": 1, "end_line": 1}},
+                    {
+                        "rationale": "Update the greeting.", "manual_review": None,
+                        "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]},
+                    },
+                ]
+                artifacts = self.workspace / issue_arguments[0][2:]
+                code, output, error = invoke(
+                    "from-url", PUBLIC_URL, "--ref", "refs/tags/original", *issue_arguments,
+                    "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(artifacts),
+                )
+                self.assertEqual(code, 0, error)
+                model_calls = model.call_args_list
+                self.assertEqual(len(model_calls), 2)
+                sent = model_calls[0].args[0]
+                self.assertIn("hello", sent["excerpts"][0]["lines"][0]["text"])
+                self.assertEqual(model_calls[1].args[0]["path"], "greeting.py")
+                report = json.loads(output)
+                self.assertEqual(report["validation"]["patch_application"]["status"], "applied")
+                proposal = json.loads(Path(report["proposal"]).read_text())
+                self.assertEqual(proposal["base_commit"], self.original)
+                self.assertEqual(proposal["source"]["located_at"], {
+                    "path": "greeting.py", "start_line": 1, "end_line": 1,
+                })
+                if issue_arguments[0] == "--issue":
+                    github.return_value.request.assert_called_once()
+                    self.assertEqual(github.return_value.request.call_args.args[:2], (
+                        "GET", "/repos/fixtures/greeting/issues/42",
+                    ))
+                    self.assertEqual(proposal["source"]["issue_url"], ISSUE_URL)
+                    self.assertIn("Update the greeting", sent["description"])
+                else:
+                    github.assert_not_called()
+
+    def test_out_of_range_inferred_location_does_not_request_a_patch(self):
+        with self.local_transport(), patch(
+            "openremediate.repair.proposal.OllamaProvider.request_structured",
+            return_value={"location": {"excerpt": 1, "start_line": 53, "end_line": 53}},
+        ) as model:
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--description", "Update the greeting",
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+            )
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("outside the retrieved source excerpt", error)
+        model.assert_called_once()
+        self.assertFalse(self.output.exists())
+
+    def test_issue_must_belong_to_the_requested_repository(self):
+        with patch("openremediate.findings.issue_location.HTTPSConnection") as github:
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--issue", "https://github.com/another/project/issues/42",
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+            )
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("must belong to the supplied repository", error)
+        github.assert_not_called()
+
     def test_manual_review_is_saved_at_default_head(self):
         reason = "Confirm the intended greeting with the contributor."
         (code, output, error), _ = self.run_public_issue({
-            "rationale": "The greeting needs clarification.", "diff": None, "manual_review": reason,
+            "rationale": "The greeting needs clarification.", "replacement": None, "manual_review": reason,
         })
         self.assertEqual(code, 0, error)
         report = json.loads(output)
@@ -201,7 +278,9 @@ class PublicIssueTest(unittest.TestCase):
                 "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
             )
         self.assertEqual(code, 0, error)
-        self.assertIn("'hello'", provider.call_args.args[0]["excerpts"][0]["text"])
+        sent = provider.call_args.args[0]
+        self.assertIn("'hello'", sent["excerpts"][0]["text"])
+        self.assertEqual(sent["description"], "Update the original greeting.")
         result = json.loads(output)
         self.assertEqual(result["base_commit"], self.original)
         bundle = json.loads(Path(result["bundle"]).read_text())

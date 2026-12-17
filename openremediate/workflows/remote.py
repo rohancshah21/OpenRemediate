@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from openremediate.repair.bundle import ValidationBundle
-from openremediate.findings.context import ContextBuilder, ScanReport
+from openremediate.findings.context import ContextBuilder, ScanReport, bounded_text
+from openremediate.findings.issue_location import IssueLocator, issue_description
 from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from openremediate.repository import GitRepository
 from openremediate.analysis.rescan import SCAN_ERRORS
@@ -120,9 +121,10 @@ class PublicIssueRun:
     def add_arguments(parser):
         parser.add_argument("url", help="Public HTTPS Git URL")
         parser.add_argument("--ref", help="Branch, tag, or commit SHA for a contributor report (default: HEAD)")
-        mode = parser.add_mutually_exclusive_group(required=True)
+        mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--file", help="Repository-relative file path")
         mode.add_argument("--report", type=Path, help="Saved scan-url report")
+        mode.add_argument("--issue", help="Public GitHub issue URL in this repository")
         parser.add_argument("--fingerprint", help="Selected fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
         parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
@@ -136,9 +138,14 @@ class PublicIssueRun:
         if args.report is None:
             if args.fingerprint is not None:
                 raise ValueError("--fingerprint requires --report.")
-            if any(value is None for value in (args.start_line, args.end_line, args.description)):
-                raise ValueError("--file requires --start-line, --end-line, and --description.")
-            python_path(args.file)
+            if args.file is not None:
+                if any(value is None for value in (args.start_line, args.end_line, args.description)):
+                    raise ValueError("--file requires --start-line, --end-line, and --description.")
+                python_path(args.file)
+            elif args.start_line is not None or args.end_line is not None:
+                raise ValueError("--start-line and --end-line require --file.")
+            elif (args.issue is None) == (args.description is None):
+                raise ValueError("Supply either --issue or --description to locate the source.")
             ref = args.ref if args.ref is not None else "HEAD"
             return PublicGitSource(args.url, ref), ref, None
 
@@ -163,19 +170,37 @@ class PublicIssueRun:
         output = args.output_dir.resolve()
         if os.path.lexists(args.output_dir):
             raise ValueError(f"Output directory already exists: {args.output_dir}")
-        generator = ProposalGenerator(OllamaProvider(args.model))
+        provider = OllamaProvider(args.model)
+        generator = ProposalGenerator(provider)
+        description = args.description
+        if args.issue is not None:
+            description = issue_description(source.url, args.issue)
+        if description is not None:
+            description = bounded_text(description, "Description", 4000)
         with TemporaryDirectory(prefix="openremediate-remote-") as directory:
             workspace = Path(directory).resolve()
             repository, revision = source.fetch(workspace)
             if selection is not None and revision != source.ref:
                 raise ValueError("Fetched checkout does not match the report's pinned revision.")
-            context = ContextBuilder(repository.path, env=repository.env).build(args, selection=selection)
+            location = None
+            context_args = args
+            if selection is None and args.file is None:
+                location = IssueLocator(repository, revision, provider).locate(description)
+                context_args = argparse.Namespace(**{
+                    **vars(args), "file": location["path"], "start_line": location["start_line"],
+                    "end_line": location["end_line"], "description": description,
+                })
+            context = ContextBuilder(repository.path, env=repository.env).build(context_args, selection=selection)
             if context["revision"] != revision:
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             context_path = workspace / "context.json"
             context_path.write_text(json.dumps(context, ensure_ascii=False), encoding="utf-8")
             record = generator.generate(context_path, args.allow_file)
             record["source"] = {"url": source.url, "ref": requested_ref}
+            if args.issue is not None:
+                record["source"]["issue_url"] = args.issue
+            if location is not None:
+                record["source"]["located_at"] = location
             proposal = SavedProposal(record)
 
             output.mkdir(mode=0o700)
