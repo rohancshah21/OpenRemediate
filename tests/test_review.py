@@ -125,3 +125,15 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual((code, report["status"]), (2, "failed"))
         self.assertIn("locally installed", report["failure"]["diagnostic"])
         self.ollama.assert_called_once_with("/api/show", {"model": "fixture-model"})
+
+    def test_review_batches_imported_implementation_with_its_caller_when_a_stub_exists(self):
+        for name in ("m.py", "n.py", "o.py", "policy.pyi"):
+            (self.checkout / name).write_text("def can_read_document(a: str, b: str) -> bool: ...\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add stub")
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={"candidates": []}):
+            code, report, error = self.review()
+        self.assertEqual(code, 0, error)
+        batches = {item["path"]: item["batch"] for item in report["reviewed_modules"]}
+        self.assertEqual(batches["documents.py"], batches["policy.py"])
+        self.assertIn("policy.pyi", batches)

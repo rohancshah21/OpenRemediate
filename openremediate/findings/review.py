@@ -105,6 +105,10 @@ class ReviewSource:
             for name in Module(path, lines, tree).imports().values():
                 for length in range(len(name), 0, -1):
                     matches = by_name.get(name[:length], set())
+                    if len(matches) > 1:
+                        implementations = {item for item in matches if Path(item).suffix == ".py"}
+                        if len(implementations) == 1:
+                            matches = implementations
                     if len(matches) == 1:
                         other = next(iter(matches))
                         if other != path:
