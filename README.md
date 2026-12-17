@@ -16,6 +16,10 @@ openremediate scan-url https://github.com/OWNER/REPO.git --ref COMMIT > scan.jso
 
 Scan reports identify the commit, scanner version, ruleset digest, files checked, and finding fingerprints. Automatic discovery uses the security findings from Semgrep's maintained Python ruleset. SARIF can supply Python findings from other analyzers.
 
+## Architecture
+
+<img width="2160" height="1230" alt="architecture_v1" src="https://github.com/user-attachments/assets/096d9c82-c9fd-42c9-9199-05d46c18b232" />
+
 ## Commands
 
 | Command | What it does |
