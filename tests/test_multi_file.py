@@ -88,6 +88,19 @@ class MultiFileRepairTest(unittest.TestCase):
             reproduced = json.loads(output)
             self.assertEqual(reproduced["verification"], checked["verification"])
             self.assertEqual(reproduced["diff_sha256"], checked["diff_sha256"])
+            changed = json.loads(bundle.read_text())
+            changed["validation"]["files_changed"].pop()
+            tampered = root / "tampered.json"
+            tampered.write_text(json.dumps(changed))
+            code, _, error = invoke("replay", str(recipient), str(tampered))
+            self.assertEqual(code, 2)
+            self.assertIn("file list", error)
+            changed = json.loads(bundle.read_text())
+            changed["validation"]["checks"]["base"]["status"] = "passed"
+            tampered.write_text(json.dumps(changed))
+            code, _, error = invoke("replay", str(recipient), str(tampered))
+            self.assertEqual(code, 2)
+            self.assertIn("behavior verdict", error)
             code, output, error = invoke(
                 "validate", str(checkout), str(proposal), "--check", sys.executable, "-c", "pass",
             )

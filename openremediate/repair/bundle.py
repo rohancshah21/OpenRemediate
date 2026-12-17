@@ -67,12 +67,22 @@ class ValidationBundle:
         digest = bundle["diff_sha256"]
         if digest != diff.digest() or recorded["diff_sha256"] != digest:
             raise ValueError("Bundle diff digest does not match the saved diff and validation report.")
+        if (len(diff.paths) > 1 or "files_changed" in recorded) and recorded.get("files_changed") != list(diff.paths):
+            raise ValueError("Bundle file list does not match the saved diff.")
         check = recorded["check_command"]
         if check is not None and (
             not isinstance(check, list) or not check or not check[0]
             or any(not isinstance(arg, str) or "\0" in arg for arg in check)
         ):
             raise ValueError("Recorded behavior check must be an executable and an argument list.")
+        if proposal.record.get("finding_origin") == "ollama_review":
+            if (recorded.get("verification_basis") != "behavior"
+                    or recorded.get("review_finding") != proposal.record.get("review_finding")):
+                raise ValueError("Bundle review evidence does not match the saved proposal.")
+            if recorded.get("verification", {}).get("status") == "verified" and (
+                check is None or verification_verdict(recorded, check_required=True)["status"] != "verified"
+            ):
+                raise ValueError("Bundle behavior verdict does not match the recorded check outcomes.")
         return proposal, check
 
     @property
