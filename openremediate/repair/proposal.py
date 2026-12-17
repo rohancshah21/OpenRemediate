@@ -7,7 +7,7 @@ from pathlib import Path
 
 from openremediate.findings.context import MAX_EXCERPT_LINES, bounded_text
 from openremediate.scope import python_path
-from openremediate.findings.related import MAX_LINE_CHARS, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, RELATIONSHIPS
+from openremediate.findings.related import MAX_LINE_CHARS, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, related_size, RELATIONSHIPS
 
 
 MAX_CONTEXT_BYTES = 128 * 1024
@@ -87,7 +87,7 @@ class OllamaProvider:
             "model": self.model,
             "messages": [
                 {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(context)},
+                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ],
             "stream": False,
             "options": {"temperature": 0, "num_predict": 4096, "num_ctx": 16384},
@@ -344,7 +344,7 @@ class ProposalGenerator:
     def _related_excerpts(cls, blocks):
         if (
             not isinstance(blocks, list) or len(blocks) > MAX_RELATED_EXCERPTS
-            or len(json.dumps(blocks, indent=2)) > MAX_RELATED_BYTES
+            or related_size(blocks) > MAX_RELATED_BYTES
         ):
             raise ValueError("Related excerpts exceed the context budget.")
         validated = []

@@ -20,6 +20,10 @@ DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 RELATIONSHIPS = {"enclosing", "caller", "helper", "test", "citation"}
 
 
+def related_size(blocks):
+    return len(json.dumps(blocks, indent=2, ensure_ascii=False).encode("utf-8"))
+
+
 def excerpt_lines(lines, first, last):
     return [
         {"line": number, "text": line[:MAX_LINE_CHARS], "truncated": len(line) > MAX_LINE_CHARS}
@@ -239,18 +243,21 @@ class CommittedRelatedContext:
     def _bounded(candidates):
         result = []
         remaining = MAX_RELATED_LINES
-        for module, relationship, first, last in candidates:
-            if not remaining or len(result) == MAX_RELATED_EXCERPTS:
+        candidates = candidates[:MAX_RELATED_EXCERPTS]
+        for index, (module, relationship, first, last) in enumerate(candidates):
+            if not remaining:
                 break
+            slots = len(candidates) - index
+            used = related_size(result)
+            allowance = (MAX_RELATED_BYTES - used) // slots
             limit = MAX_LINES_PER_BLOCK if relationship == "enclosing" else MAX_LINES_PER_RELATED_FILE
-            cap = min(last, first + min(remaining, limit) - 1)
+            cap = min(last, first + min(remaining // slots, limit) - 1)
             block = {
                 "path": module.path, "relationship": relationship,
                 "start_line": first, "end_line": cap,
                 "excerpts": excerpt_lines(module.lines, first, cap), "truncated": cap < last,
             }
-            # The report is JSON and can contain escaped Unicode.
-            while block["excerpts"] and len(json.dumps([*result, block], indent=2)) > MAX_RELATED_BYTES:
+            while block["excerpts"] and related_size([*result, block]) - used > allowance:
                 block["excerpts"].pop()
                 block["end_line"] -= 1
                 block["truncated"] = True

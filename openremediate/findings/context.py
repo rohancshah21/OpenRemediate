@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path
 
-from .related import CommittedRelatedContext, excerpt_lines, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES
+from .related import CommittedRelatedContext, excerpt_lines, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, related_size
 from openremediate.repository import GitRepository
 from .sarif import SarifReport
 from openremediate.scope import python_path
@@ -262,7 +262,7 @@ class ContextBuilder:
                 candidate = [*combined, block]
                 if (len(candidate) <= MAX_RELATED_EXCERPTS
                         and sum(len(item["excerpts"]) for item in candidate) <= MAX_RELATED_LINES
-                        and len(json.dumps(candidate, indent=2)) <= MAX_RELATED_BYTES):
+                        and related_size(candidate) <= MAX_RELATED_BYTES):
                     combined.append(block)
             related = combined
         return {

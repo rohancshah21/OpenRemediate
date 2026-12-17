@@ -78,7 +78,7 @@ class ProposalTest(unittest.TestCase):
             target: (
                 "import ssl\nfrom .policy import available\n\n"
                 "def tls_context():\n    if available():\n        return ssl._create_unverified_context()\n"
-            ) + "    pass\n" * 50,
+            ) + ('    label = "' + "🐍" * 280 + '"\n') * 50,
             caller: "from fixture import transport as tls\n\ndef connect():\n    return tls.tls_context()\n",
             helper: "def available():\n    return True\n",
             test: "from fixture.client import connect\n\ndef test_connect():\n    assert connect() is not None\n",
