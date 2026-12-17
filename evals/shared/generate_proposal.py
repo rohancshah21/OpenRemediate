@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from openremediate.proposal import OllamaProvider, ProposalGenerator, UnifiedDiff
+from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, UnifiedDiff
 
 
 class LineEditProvider(OllamaProvider):

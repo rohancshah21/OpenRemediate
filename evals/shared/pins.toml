@@ -4,4 +4,4 @@ image = "semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd6
 
 [openremediate]
 url = "https://github.com/rohancshah21/OpenRemediate.git"
-revision = "5b2d06f086f73fa228b609523ca3df41bc84ff23"
+revision = "5ed2cfac2ee7349e0250e2dd61b5f81984399771"

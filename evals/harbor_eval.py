@@ -83,7 +83,7 @@ class EvalCase:
                     'ENV OPENREMEDIATE_RULE_CACHE=/opt/source-rule-cache\n'
                     f'ENV OPENREMEDIATE_RULESET_SHA256={ruleset_sha256}\n'
                     'RUN python3 -c "'
-                    'from openremediate.source_profile import PublicSourceProfile; '
+                    'from openremediate.analysis.source_profile import PublicSourceProfile; '
                     'PublicSourceProfile().config()"\n'
                 )
         pins = {

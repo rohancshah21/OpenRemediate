@@ -29,6 +29,7 @@ class Benchmark:
             ("passed_repairs", "regressions", "clean_inputs", "expected_abstentions", "setup_errors"), 0,
         )
         unexpected_setup = False
+        unexpected_outcomes = []
         results = {}
         for sample in self.samples:
             name = sample["case"]
@@ -42,6 +43,19 @@ class Benchmark:
                 result["expected_setup_error"] = expected_setup
             if (diagnostic is not None or result["outcome"] == "setup_error") and not expected_setup:
                 unexpected_setup = True
+            expected = sample.get("expect", {})
+            actual = {
+                "outcome": result["outcome"],
+                "discovery": result["discovery"]["status"],
+                "verification": result["verification"]["status"],
+            }
+            mismatches = {
+                key: {"expected": value, "actual": actual.get(key)}
+                for key, value in expected.items() if actual.get(key) != value
+            }
+            if mismatches:
+                result["unexpected"] = mismatches
+                unexpected_outcomes.append(name)
             category = self.categories.get(result["outcome"], "regressions")
             result["category"] = category
             counts[category] += 1
@@ -50,14 +64,17 @@ class Benchmark:
         discovery = Counter(item["discovery"]["status"] for item in results.values())
         verification = Counter(item["verification"]["status"] for item in results.values())
         summary = {"schema_version": 2, "counts": counts, "discovery": dict(discovery),
-                   "verification": dict(verification), "cases": results}
+                   "verification": dict(verification), "cases": results,
+                   "unexpected_outcomes": unexpected_outcomes}
         summary_path = self.output / "summary.json"
         summary_path.write_text(json.dumps(summary, indent=2) + "\n")
         print(json.dumps(counts, indent=2))
         for name, item in results.items():
             print(f"{name}  discovery={item['discovery']['status']}  verification={item['verification']['status']}")
+            if item.get("unexpected"):
+                print(f"  Unexpected results {json.dumps(item['unexpected'], sort_keys=True)}")
         print(f"Benchmark summary: {summary_path}")
-        return 2 if unexpected_setup else 0
+        return 2 if unexpected_setup else int(bool(unexpected_outcomes))
 
     def score_case(self, name, relative_proposal):
         destination = self.output / name
