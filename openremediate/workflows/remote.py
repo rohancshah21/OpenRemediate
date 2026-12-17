@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from openremediate.repair.bundle import ValidationBundle
 from openremediate.findings.context import ContextBuilder, ScanReport, bounded_text
 from openremediate.findings.issue_location import IssueLocator, issue_description
+from openremediate.findings.review import PythonReview
 from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
 from openremediate.repository import GitRepository
 from openremediate.analysis.rescan import SCAN_ERRORS
@@ -68,12 +69,23 @@ class PublicScan:
     def add_arguments(parser):
         parser.add_argument("url", help="Public HTTPS Git URL")
         parser.add_argument("--ref", default="HEAD", help="Branch, tag, or commit SHA (default: HEAD)")
+        parser.add_argument("--model", help="Also review committed Python source with this local Ollama model")
+        parser.add_argument("--max-modules", type=int, choices=range(1, 33), metavar="1-32")
 
     def run(self, args):
+        if args.max_modules is not None and args.model is None:
+            raise ValueError("--max-modules requires --model.")
         source = PublicGitSource(args.url, args.ref)
         with TemporaryDirectory(prefix="openremediate-remote-scan-") as directory:
             repository, revision = source.fetch(Path(directory).resolve())
             report, code = self.scan_checkout(repository, revision)
+            if args.model is not None:
+                review, review_code = PythonReview().review_checkout(
+                    repository, revision, args.model, args.max_modules or 12,
+                    scan=ScanReport(report) if code == 0 else None,
+                )
+                report["review"] = review
+                code = code or review_code
         report["source"] = {"url": source.url, "ref": source.ref}
         return report, code
 
@@ -125,6 +137,8 @@ class PublicIssueRun:
         mode.add_argument("--file", help="Repository-relative file path")
         mode.add_argument("--report", type=Path, help="Saved scan-url report")
         mode.add_argument("--issue", help="Public GitHub issue URL in this repository")
+        mode.add_argument("--review-report", type=Path, help="Saved scan-url report with local model review")
+        parser.add_argument("--finding-index", type=int, help="Zero-based index in review.findings")
         parser.add_argument("--fingerprint", help="Selected fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
         parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
@@ -135,6 +149,22 @@ class PublicIssueRun:
 
     @staticmethod
     def _select_source(args):
+        if args.review_report is not None:
+            if any(value is not None for value in (
+                args.ref, args.fingerprint, args.description, args.start_line, args.end_line,
+            )):
+                raise ValueError("--review-report takes its revision and location from the selected finding.")
+            report = ScanReport.read(args.review_report).record
+            if "review" not in report:
+                raise ValueError("Use a scan-url report produced with --model.")
+            revision, _, _ = ContextBuilder.review_selection(report["review"], args.finding_index)
+            if report["provenance"]["commit_sha"] != revision:
+                raise ValueError("The review revision differs from the pinned scan revision.")
+            ref = PublicIssueRun._reported_ref(report, args.url)
+            return PublicGitSource(args.url, revision), ref, None
+
+        if args.finding_index is not None:
+            raise ValueError("--finding-index requires --review-report.")
         if args.report is None:
             if args.fingerprint is not None:
                 raise ValueError("--fingerprint requires --report.")
@@ -156,12 +186,17 @@ class PublicIssueRun:
         if (selection[0].get("working_tree") != "clean"
                 or report.record.get("scanner", {}).get("status") == "failed"):
             raise ValueError("Select a finding from a successful scan of the clean, pinned checkout.")
-        recorded = report.record.get("source")
-        if not isinstance(recorded, dict) or recorded.get("url") != args.url:
+        ref = PublicIssueRun._reported_ref(report.record, args.url)
+        return PublicGitSource(args.url, selection[0]["commit_sha"]), ref, selection
+
+    @staticmethod
+    def _reported_ref(report, url):
+        recorded = report.get("source")
+        if not isinstance(recorded, dict) or recorded.get("url") != url:
             raise ValueError("Use a scan-url report from the same HTTPS Git URL.")
         if not isinstance(recorded.get("ref"), str) or not recorded["ref"]:
             raise ValueError("Scan report has no requested Git ref.")
-        return PublicGitSource(args.url, selection[0]["commit_sha"]), recorded["ref"], selection
+        return recorded["ref"]
 
     def run(self, args):
         if args.check == []:
@@ -180,11 +215,11 @@ class PublicIssueRun:
         with TemporaryDirectory(prefix="openremediate-remote-") as directory:
             workspace = Path(directory).resolve()
             repository, revision = source.fetch(workspace)
-            if selection is not None and revision != source.ref:
+            if (selection is not None or args.review_report is not None) and revision != source.ref:
                 raise ValueError("Fetched checkout does not match the report's pinned revision.")
             location = None
             context_args = args
-            if selection is None and args.file is None:
+            if selection is None and args.file is None and args.review_report is None:
                 location = IssueLocator(repository, revision, provider).locate(description)
                 context_args = argparse.Namespace(**{
                     **vars(args), "file": location["path"], "start_line": location["start_line"],

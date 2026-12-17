@@ -164,6 +164,50 @@ class PublicIssueTest(unittest.TestCase):
         self.assertIn("must belong to the supplied repository", error)
         github.assert_not_called()
 
+    def test_ollama_candidate_can_be_discovered_and_repaired_from_a_url(self):
+        scan = {"schema_version": 2, "findings": [], "scanner": {"status": "completed"},
+                "provenance": {"commit_sha": self.original, "working_tree": "clean"}}
+        candidate = {
+            "title": "Unexpected default greeting",
+            "explanation": "The default should greet visitors with Welcome.",
+            "assumptions": [], "confidence": "high", "scanner_fingerprint": None,
+            "citations": [{"path": "greeting.py", "start_line": 1, "end_line": 1}],
+        }
+        with (
+            self.local_transport(),
+            patch("openremediate.workflows.remote.PublicScan.scan_checkout", return_value=(scan, 0)),
+            patch("openremediate.repair.proposal.OllamaProvider.require_local_model"),
+            patch("openremediate.repair.proposal.OllamaProvider.request_structured") as model,
+        ):
+            model.side_effect = [
+                {"candidates": [candidate]},
+                {"rationale": "Update the greeting.", "manual_review": None,
+                 "replacement": {"start_line": 1, "end_line": 1, "lines": ["greeting = 'Welcome!'"]}},
+            ]
+            code, output, error = invoke(
+                "scan-url", PUBLIC_URL, "--ref", "refs/tags/original", "--model", "fixture-model",
+            )
+            self.assertEqual(code, 0, error)
+            report = json.loads(output)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["review"]["reviewed_modules"][0]["path"], "greeting.py")
+            self.assertEqual(report["review"]["findings"][0]["sources"][0]["kind"], "ollama")
+            saved = self.workspace / "discovery.json"
+            saved.write_text(output)
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--review-report", str(saved), "--finding-index", "0",
+                "--provider", "ollama", "--model", "fixture-model", "--output-dir", str(self.output),
+                "--check", "python3", "-c",
+                "from pathlib import Path; assert \"'Welcome!'\" in Path('greeting.py').read_text()",
+            )
+        self.assertEqual(code, 0, error)
+        result = json.loads(output)
+        self.assertEqual(result["base_commit"], self.original)
+        self.assertEqual(result["validation"]["verification_basis"], "behavior")
+        self.assertEqual(result["validation"]["checks"]["base"]["status"], "failed")
+        self.assertEqual(result["validation"]["checks"]["patched"]["status"], "passed")
+        self.assertEqual(result["validation"]["verification"]["status"], "verified")
+
     def test_manual_review_is_saved_at_default_head(self):
         reason = "Confirm the intended greeting with the contributor."
         (code, output, error), _ = self.run_public_issue({

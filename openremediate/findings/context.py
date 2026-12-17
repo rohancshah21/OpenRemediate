@@ -111,13 +111,17 @@ class ContextBuilder:
 
     @staticmethod
     def _review_finding(path, index):
-        if type(index) is not int or index < 0:
-            raise ValueError("--review-report requires a zero-based --finding-index.")
         with path.open("rb") as stream:
             raw = stream.read(MAX_REPORT_BYTES + 1)
         if len(raw) > MAX_REPORT_BYTES:
             raise ValueError("Review report exceeds the 8 MiB limit.")
         report = json.loads(raw)
+        return ContextBuilder.review_selection(report.get("review", report), index)
+
+    @staticmethod
+    def review_selection(report, index):
+        if type(index) is not int or index < 0:
+            raise ValueError("--review-report requires a zero-based --finding-index.")
         revision = report["revision"]
         if report["schema_version"] != 1 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
             raise ValueError("Expected a version 1 review at a pinned commit.")

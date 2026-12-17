@@ -152,7 +152,7 @@ class ReviewFindings:
         self.provenance = None
         if scan is None:
             return
-        report = ScanReport.read(scan).record
+        report = (scan if isinstance(scan, ScanReport) else ScanReport.read(scan)).record
         self.provenance = report["provenance"]
         if self.provenance["commit_sha"] != revision or self.provenance["working_tree"] != "clean":
             raise ValueError("Scanner report must describe a clean checkout at the reviewed revision.")
@@ -268,10 +268,13 @@ class PythonReview:
         revision = repository.output("rev-parse", "--verify", f"{args.revision or 'HEAD'}^{{commit}}")
         if args.revision is not None and revision != args.revision:
             raise ValueError("Requested revision is not a commit.")
-        findings = ReviewFindings(args.report, revision)
+        return self.review_checkout(repository, revision, args.model, args.max_modules, args.report)
+
+    def review_checkout(self, repository, revision, model, max_modules, scan=None):
+        findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
-        source.load(args.max_modules)
-        provider = OllamaProvider(args.model)
+        source.load(max_modules)
+        provider = OllamaProvider(model)
         reviewed = []
         failure = None
         for number, batch in enumerate(source.batches(), start=1):
