@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from openremediate.findings.review import MAX_CHUNK_BYTES, ReviewSource
+
 from test_proposal import invoke
 
 
@@ -118,6 +120,45 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(code, 0, error)
         self.assertEqual([item["path"] for item in report["reviewed_modules"]], ["documents.py"])
         self.assertEqual(report["skipped_modules"], [{"path": "policy.py", "reason": "module_count_limit"}])
+
+    def test_large_module_review_keeps_absolute_lines_and_deduplicates_overlap(self):
+        path = "large.py"
+        lines = ["# filler"] * 190
+        lines[94] = "flag = False"
+        (self.checkout / path).write_text("\n".join(lines) + "\n")
+        self.git("add", path)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Large source")
+
+        def review_batch(request, *_):
+            report = candidate(path=path, start=95)
+            report["citations"] = report["citations"][:1]
+            visible = {
+                line["line"] for module in request["modules"] if module["path"] == path
+                for line in module["excerpts"]
+            }
+            return {"candidates": [report] if 95 in visible else []}
+
+        with patch("openremediate.findings.review.OllamaProvider.request_structured", side_effect=review_batch):
+            code, report, error = self.review()
+        self.assertEqual(code, 0, error)
+        chunks = [item for item in report["reviewed_modules"] if item["path"] == path]
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual(
+            {line for chunk in chunks for line in range(chunk["start_line"], chunk["end_line"] + 1)},
+            set(range(1, 191)),
+        )
+        self.assertEqual(sum(chunk["start_line"] <= 95 <= chunk["end_line"] for chunk in chunks), 2)
+        self.assertNotIn(path, {entry["path"] for entry in report["skipped_modules"]})
+        finding, = report["findings"]
+        citation, = finding["sources"][0]["candidate"]["citations"]
+        self.assertEqual((citation["start_line"], citation["excerpts"][0]["text"]), (95, "flag = False"))
+
+    def test_wide_unicode_lines_respect_serialized_chunk_budget(self):
+        chunks = list(ReviewSource.chunks("wide.py", ["# " + "🌿" * 350] * 15))
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(chunk.cost <= MAX_CHUNK_BYTES for chunk in chunks))
+        self.assertTrue(all(line["truncated"] for chunk in chunks for line in chunk.excerpts))
+        self.assertEqual({line["line"] for chunk in chunks for line in chunk.excerpts}, set(range(1, 16)))
 
     def test_cloud_alias_is_rejected_before_sending_source(self):
         self.ollama.return_value = {"remote_host": "https://ollama.com", "remote_model": "cloud"}

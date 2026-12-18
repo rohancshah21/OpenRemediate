@@ -1,0 +1,30 @@
+# Model inputs are committed source only. Labels below belong to the scorer.
+[tls-default]
+files = ["examples/transport.py"]
+kind = "defect"
+primary = "examples/transport.py"
+line = 7
+concepts = ["certificat|tls|ssl", "unverified|verif|validat"]
+
+[tenant-boundary]
+files = ["tests/fixtures/review_tenant/documents.py", "tests/fixtures/review_tenant/policy.py"]
+kind = "defect"
+primary = "tests/fixtures/review_tenant/documents.py"
+line = 7
+concepts = ["tenant", "same|itself|twice|both|document.?(tenant|owner)|cross.tenant|ownership"]
+
+[clean-input]
+files = ["examples/bound_query.py"]
+kind = "clean"
+
+[python-abstention]
+files = ["examples/url_discovery/digest.py"]
+kind = "observe" # Missing customer requirements are a repair-stage abstention.
+
+[aiidalab-openbis]
+url = "https://github.com/aiidalab/aiidalab-eln.git"
+revision = "699a78e19c000f56d1595e5d9deffd63e0dc7650"
+kind = "defect"
+primary = "aiidalab_eln/openbis/__init__.py"
+line = 127
+concepts = ["certificat", "verif|validat"]
