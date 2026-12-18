@@ -1,0 +1,5 @@
+{
+  "status": "not_run",
+  "outcome": "clean_input",
+  "reason": "The scan returned zero findings and produced no proposal."
+}

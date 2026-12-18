@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "base_commit": "ec582a6e050a4c5eb1383005bf54d42b8169397c",
+  "diff_sha256": "1a852594215e14d8a164ac2caeab987699bfc134df57bfb7595af00f180ccf58",
+  "patch_application": {
+    "status": "applied"
+  },
+  "scanner": {
+    "status": "completed",
+    "base": {
+      "status": "present",
+      "matches": [
+        {
+          "start": {
+            "line": 7,
+            "col": 12,
+            "offset": 119
+          },
+          "end": {
+            "line": 7,
+            "col": 44,
+            "offset": 151
+          }
+        }
+      ]
+    },
+    "patched": {
+      "status": "absent",
+      "matches": []
+    },
+    "new_findings": [],
+    "suppression_added": false,
+    "source_profile": {
+      "name": "p/python",
+      "scanner_version": "1.187.0",
+      "ruleset_sha256": "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76",
+      "files_scanned": {
+        "base": [
+          "evals/harbor_eval.py",
+          "evals/run.py",
+          "evals/run_benchmark.py",
+          "evals/run_click.py",
+          "evals/shared/generate_proposal.py",
+          "examples/transport.py",
+          "examples/url_discovery/digest.py",
+          "openremediate/__init__.py",
+          "openremediate/bundle.py",
+          "openremediate/cli.py",
+          "openremediate/context.py",
+          "openremediate/proposal.py",
+          "openremediate/publish.py",
+          "openremediate/remote.py",
+          "openremediate/repository.py",
+          "openremediate/rescan.py",
+          "openremediate/sarif.py",
+          "openremediate/scanner.py",
+          "openremediate/scope.py",
+          "openremediate/source_profile.py",
+          "openremediate/triage.py",
+          "openremediate/validation.py",
+          "openremediate/verification.py"
+        ],
+        "patched": [
+          "evals/harbor_eval.py",
+          "evals/run.py",
+          "evals/run_benchmark.py",
+          "evals/run_click.py",
+          "evals/shared/generate_proposal.py",
+          "examples/transport.py",
+          "examples/url_discovery/digest.py",
+          "openremediate/__init__.py",
+          "openremediate/bundle.py",
+          "openremediate/cli.py",
+          "openremediate/context.py",
+          "openremediate/proposal.py",
+          "openremediate/publish.py",
+          "openremediate/remote.py",
+          "openremediate/repository.py",
+          "openremediate/rescan.py",
+          "openremediate/sarif.py",
+          "openremediate/scanner.py",
+          "openremediate/scope.py",
+          "openremediate/source_profile.py",
+          "openremediate/triage.py",
+          "openremediate/validation.py",
+          "openremediate/verification.py"
+        ]
+      }
+    }
+  },
+  "check_command": [
+    "python3",
+    "/tests/case/check.py"
+  ],
+  "checks": {
+    "base": {
+      "status": "failed",
+      "exit_code": 1,
+      "stdout": "{\"cases\": {\"tls\": {\"status\": \"failed\"}}}\n",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    },
+    "patched": {
+      "status": "passed",
+      "exit_code": 0,
+      "stdout": "{\"cases\": {\"tls\": {\"status\": \"passed\"}}}\n",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    }
+  },
+  "verification": {
+    "status": "verified",
+    "reasons": []
+  }
+}

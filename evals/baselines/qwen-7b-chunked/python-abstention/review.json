@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "revision": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "status": "completed",
+  "scanner_provenance": null,
+  "reviewed_modules": [
+    {
+      "path": "examples/url_discovery/digest.py",
+      "start_line": 1,
+      "end_line": 7,
+      "batch": 1
+    }
+  ],
+  "skipped_modules": [],
+  "findings": [
+    {
+      "path": "examples/url_discovery/digest.py",
+      "start_line": 6,
+      "end_line": 7,
+      "sources": [
+        {
+          "kind": "ollama",
+          "model": "qwen2.5-coder:7b",
+          "candidate": {
+            "title": "Use of MD5 for Hashing",
+            "explanation": "MD5 is considered cryptographically broken and unsuitable for further use. It is vulnerable to collision attacks, meaning that two different inputs can produce the same hash output.",
+            "confidence": "high",
+            "assumptions": [
+              "The function `artifact_digest` is used to hash data, and MD5 is the hashing algorithm being used."
+            ],
+            "citations": [
+              {
+                "path": "examples/url_discovery/digest.py",
+                "start_line": 6,
+                "end_line": 7,
+                "excerpts": [
+                  {
+                    "line": 6,
+                    "text": "def artifact_digest(payload: bytes) -> str:",
+                    "truncated": false
+                  },
+                  {
+                    "line": 7,
+                    "text": "    return hashlib.md5(payload).hexdigest()",
+                    "truncated": false
+                  }
+                ]
+              }
+            ],
+            "scanner_fingerprint": null
+          }
+        }
+      ]
+    }
+  ]
+}

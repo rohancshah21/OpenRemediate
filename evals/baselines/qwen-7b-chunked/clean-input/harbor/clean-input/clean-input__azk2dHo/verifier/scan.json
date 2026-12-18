@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "provenance": {
+    "commit_sha": "a46de66207f8577ce540fa889277c2909bc0eb3e",
+    "working_tree": "clean",
+    "scan_root": "openremediate",
+    "scanner_version": "1.187.0",
+    "ruleset_sha256": "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76",
+    "files_scanned": [
+      "__init__.py",
+      "bundle.py",
+      "cli.py",
+      "context.py",
+      "proposal.py",
+      "remote.py",
+      "repository.py",
+      "rescan.py",
+      "scanner.py",
+      "validation.py"
+    ],
+    "source_profile": "p/python"
+  },
+  "findings": []
+}

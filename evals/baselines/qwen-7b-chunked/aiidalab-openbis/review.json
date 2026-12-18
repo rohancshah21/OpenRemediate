@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "revision": "699a78e19c000f56d1595e5d9deffd63e0dc7650",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "status": "completed",
+  "scanner_provenance": null,
+  "reviewed_modules": [
+    {
+      "path": "aiidalab_eln/__init__.py",
+      "start_line": 1,
+      "end_line": 30,
+      "batch": 1
+    },
+    {
+      "path": "aiidalab_eln/cheminfo/__init__.py",
+      "start_line": 1,
+      "end_line": 100,
+      "batch": 1
+    },
+    {
+      "path": "aiidalab_eln/base_connector.py",
+      "start_line": 1,
+      "end_line": 47,
+      "batch": 1
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 1,
+      "end_line": 100,
+      "batch": 1
+    },
+    {
+      "path": "aiidalab_eln/cheminfo/exporter.py",
+      "start_line": 1,
+      "end_line": 81,
+      "batch": 2
+    },
+    {
+      "path": "aiidalab_eln/cheminfo/__init__.py",
+      "start_line": 89,
+      "end_line": 179,
+      "batch": 2
+    },
+    {
+      "path": "aiidalab_eln/cheminfo/importer.py",
+      "start_line": 1,
+      "end_line": 24,
+      "batch": 2
+    },
+    {
+      "path": "aiidalab_eln/elns.py",
+      "start_line": 1,
+      "end_line": 100,
+      "batch": 2
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 1,
+      "end_line": 100,
+      "batch": 3
+    },
+    {
+      "path": "aiidalab_eln/elns.py",
+      "start_line": 89,
+      "end_line": 188,
+      "batch": 3
+    },
+    {
+      "path": "aiidalab_eln/version.py",
+      "start_line": 1,
+      "end_line": 4,
+      "batch": 3
+    },
+    {
+      "path": "setup.py",
+      "start_line": 1,
+      "end_line": 3,
+      "batch": 3
+    },
+    {
+      "path": "start.py",
+      "start_line": 1,
+      "end_line": 23,
+      "batch": 4
+    },
+    {
+      "path": "test_notebooks/conftest.py",
+      "start_line": 1,
+      "end_line": 48,
+      "batch": 4
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 89,
+      "end_line": 188,
+      "batch": 4
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 89,
+      "end_line": 188,
+      "batch": 4
+    },
+    {
+      "path": "aiidalab_eln/elns.py",
+      "start_line": 177,
+      "end_line": 276,
+      "batch": 5
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 177,
+      "end_line": 276,
+      "batch": 5
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 177,
+      "end_line": 276,
+      "batch": 6
+    },
+    {
+      "path": "aiidalab_eln/elns.py",
+      "start_line": 265,
+      "end_line": 315,
+      "batch": 6
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 265,
+      "end_line": 364,
+      "batch": 6
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 265,
+      "end_line": 364,
+      "batch": 7
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 353,
+      "end_line": 452,
+      "batch": 7
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 353,
+      "end_line": 452,
+      "batch": 8
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 441,
+      "end_line": 540,
+      "batch": 8
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 441,
+      "end_line": 540,
+      "batch": 9
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 529,
+      "end_line": 628,
+      "batch": 9
+    },
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 529,
+      "end_line": 602,
+      "batch": 10
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 617,
+      "end_line": 716,
+      "batch": 10
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 705,
+      "end_line": 804,
+      "batch": 11
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 793,
+      "end_line": 811,
+      "batch": 12
+    }
+  ],
+  "skipped_modules": [
+    {
+      "path": "test_notebooks/test_notebooks.py",
+      "reason": "module_count_limit"
+    },
+    {
+      "path": "tests/conftest.py",
+      "reason": "module_count_limit"
+    },
+    {
+      "path": "tests/test_elns.py",
+      "reason": "module_count_limit"
+    },
+    {
+      "path": "tests/test_openbis_structure_importer.py",
+      "reason": "module_count_limit"
+    }
+  ],
+  "findings": [
+    {
+      "path": "aiidalab_eln/openbis/__init__.py",
+      "start_line": 498,
+      "end_line": 500,
+      "sources": [
+        {
+          "kind": "ollama",
+          "model": "qwen2.5-coder:7b",
+          "candidate": {
+            "title": "Potential Command Injection",
+            "explanation": "The code uses `os.system` to execute a command constructed from user input (`stm_simulation_dataset_filename`). This can lead to command injection if `stm_simulation_dataset_filename` is not properly sanitized.",
+            "confidence": "high",
+            "assumptions": [
+              "The `stm_simulation_dataset_filename` is derived from user input or external data.",
+              "The `os.system` call is used to execute a command that is constructed from this input."
+            ],
+            "citations": [
+              {
+                "path": "aiidalab_eln/openbis/__init__.py",
+                "start_line": 498,
+                "end_line": 500,
+                "excerpts": [
+                  {
+                    "line": 498,
+                    "text": "                os.system(",
+                    "truncated": false
+                  },
+                  {
+                    "line": 499,
+                    "text": "                    f\"verdi archive create {stm_simulation_dataset_filename} --no-call-calc-backward --no-call-work-backward --no-create-backward -N {stm.pk}\"",
+                    "truncated": false
+                  },
+                  {
+                    "line": 500,
+                    "text": "                )",
+                    "truncated": false
+                  }
+                ]
+              }
+            ],
+            "scanner_fingerprint": null
+          }
+        }
+      ]
+    },
+    {
+      "path": "aiidalab_eln/openbis/structure_importer.py",
+      "start_line": 795,
+      "end_line": 801,
+      "sources": [
+        {
+          "kind": "ollama",
+          "model": "qwen2.5-coder:7b",
+          "candidate": {
+            "title": "Potential XSS vulnerability",
+            "explanation": "The code uses `html.escape` to escape the error message, which is good practice to prevent Cross-Site Scripting (XSS). However, the `message` variable is not escaped before being used in the HTML output. If `structure.pk` or `identifier` contains user-controlled input, it could be used to inject malicious scripts.",
+            "confidence": "medium",
+            "assumptions": [
+              "The `structure.pk` and `identifier` variables are derived from user input or external sources."
+            ],
+            "citations": [
+              {
+                "path": "aiidalab_eln/openbis/structure_importer.py",
+                "start_line": 795,
+                "end_line": 801,
+                "excerpts": [
+                  {
+                    "line": 795,
+                    "text": "                message = (",
+                    "truncated": false
+                  },
+                  {
+                    "line": 796,
+                    "text": "                    \"Structure already present in the local AiiDA database \"",
+                    "truncated": false
+                  },
+                  {
+                    "line": 797,
+                    "text": "                    f\"(PK {structure.pk}); reusing it.\"",
+                    "truncated": false
+                  },
+                  {
+                    "line": 798,
+                    "text": "                )",
+                    "truncated": false
+                  },
+                  {
+                    "line": 799,
+                    "text": "            else:",
+                    "truncated": false
+                  },
+                  {
+                    "line": 800,
+                    "text": "                message = f\"Loaded {getattr(structure, 'uuid', identifier)}.\"",
+                    "truncated": false
+                  },
+                  {
+                    "line": 801,
+                    "text": "            self.status.value = (",
+                    "truncated": false
+                  }
+                ]
+              }
+            ],
+            "scanner_fingerprint": null
+          }
+        }
+      ]
+    }
+  ]
+}

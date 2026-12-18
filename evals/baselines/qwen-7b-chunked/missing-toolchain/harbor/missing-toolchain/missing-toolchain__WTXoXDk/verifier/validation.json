@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "base_commit": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+  "diff_sha256": "d25029c47c6e6aac1de3fa0f4639d5e5a5743ecd71b803f55dfabcb9f489b348",
+  "patch_application": {
+    "status": "applied"
+  },
+  "scanner": {
+    "status": "skipped",
+    "reason": "Contributor-reported finding."
+  },
+  "check_command": [
+    "openremediate-missing-validation-tool"
+  ],
+  "checks": {
+    "base": {
+      "status": "error",
+      "exit_code": null,
+      "reason": "[Errno 2] No such file or directory: 'openremediate-missing-validation-tool'",
+      "stdout": "",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    },
+    "patched": {
+      "status": "error",
+      "exit_code": null,
+      "reason": "[Errno 2] No such file or directory: 'openremediate-missing-validation-tool'",
+      "stdout": "",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false
+    }
+  },
+  "verification": {
+    "status": "unverified",
+    "reasons": [
+      "The Semgrep rescan was skipped.",
+      "The required behavior check could not complete on the base checkout.",
+      "The required behavior check did not pass on the patched checkout."
+    ]
+  }
+}

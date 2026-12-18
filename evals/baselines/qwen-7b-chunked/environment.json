@@ -1,0 +1,8 @@
+{
+  "architecture": "arm64",
+  "macos": "27.2.1",
+  "python": "3.13.0",
+  "chip": "Apple M1 Pro",
+  "system_memory_bytes": "17179869184",
+  "ollama_version": "0.40.23"
+}

@@ -1,0 +1,165 @@
+{
+  "schema_version": 2,
+  "counts": {
+    "passed_repairs": 3,
+    "regressions": 1,
+    "clean_inputs": 1,
+    "expected_abstentions": 1,
+    "setup_errors": 1
+  },
+  "discovery": {
+    "not_measured": 3,
+    "clean": 1,
+    "found": 3
+  },
+  "verification": {
+    "unverified": 2,
+    "abstained": 1,
+    "unavailable": 1,
+    "verified": 3
+  },
+  "cases": {
+    "click-help-default": {
+      "outcome": "regression_failed",
+      "score": 0,
+      "proposal": "click-help-default/proposal.json",
+      "validation_report": "click-help-default/harbor/click-help-default/click-help-default__yyFmZLa/verifier/validation.json",
+      "harbor_reward": "click-help-default/harbor/click-help-default/click-help-default__yyFmZLa/verifier/reward.txt",
+      "discovery": {
+        "status": "not_measured"
+      },
+      "verification": {
+        "status": "unverified",
+        "reasons": [
+          "The Semgrep rescan was skipped.",
+          "The required behavior check did not pass on the patched checkout."
+        ]
+      },
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "reason": "The patched checkout did not meet the expected behavior.",
+      "category": "regressions"
+    },
+    "python-abstention": {
+      "outcome": "expected_abstention",
+      "score": 1,
+      "proposal": "python-abstention/proposal.json",
+      "validation_report": "python-abstention/harbor/python-abstention/python-abstention__UMJBHmn/verifier/validation.json",
+      "harbor_reward": "python-abstention/harbor/python-abstention/python-abstention__UMJBHmn/verifier/reward.txt",
+      "discovery": {
+        "status": "not_measured"
+      },
+      "verification": {
+        "status": "abstained"
+      },
+      "provider": "control",
+      "model": "manual-review",
+      "reason": "Ask for the approved hash algorithm, output encoding, and migration requirements.",
+      "category": "expected_abstentions"
+    },
+    "clean-input": {
+      "outcome": "clean_input",
+      "score": 1,
+      "proposal": null,
+      "validation_report": "clean-input/harbor/clean-input/clean-input__azk2dHo/verifier/validation.json",
+      "harbor_reward": "clean-input/harbor/clean-input/clean-input__azk2dHo/verifier/reward.txt",
+      "discovery": {
+        "status": "clean",
+        "source": "semgrep"
+      },
+      "verification": {
+        "status": "unavailable"
+      },
+      "scan_report": "clean-input/harbor/clean-input/clean-input__azk2dHo/verifier/scan.json",
+      "reason": "The scan returned zero findings and produced no proposal.",
+      "category": "clean_inputs"
+    },
+    "missing-toolchain": {
+      "outcome": "setup_error",
+      "score": 0,
+      "proposal": "missing-toolchain/proposal.json",
+      "validation_report": "missing-toolchain/harbor/missing-toolchain/missing-toolchain__WTXoXDk/verifier/validation.json",
+      "harbor_reward": "missing-toolchain/harbor/missing-toolchain/missing-toolchain__WTXoXDk/verifier/reward.txt",
+      "discovery": {
+        "status": "not_measured"
+      },
+      "verification": {
+        "status": "unverified",
+        "reasons": [
+          "The Semgrep rescan was skipped.",
+          "The required behavior check could not complete on the base checkout.",
+          "The required behavior check did not pass on the patched checkout."
+        ]
+      },
+      "provider": "control",
+      "model": "sha256",
+      "reason": "[Errno 2] No such file or directory: 'openremediate-missing-validation-tool'",
+      "expected_setup_error": true,
+      "category": "setup_errors"
+    },
+    "url-source-repair": {
+      "outcome": "passed",
+      "score": 1,
+      "proposal": "url-source-repair/proposal.json",
+      "validation_report": "url-source-repair/harbor/url-source-repair/url-source-repair__WbkhNSp/verifier/validation.json",
+      "harbor_reward": "url-source-repair/harbor/url-source-repair/url-source-repair__WbkhNSp/verifier/reward.txt",
+      "discovery": {
+        "status": "found",
+        "source": "semgrep",
+        "rule": "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5"
+      },
+      "verification": {
+        "status": "verified",
+        "reasons": []
+      },
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "scan_report": "url-source-repair/harbor/url-source-repair/url-source-repair__WbkhNSp/verifier/scan.json",
+      "category": "passed_repairs"
+    },
+    "tls-default": {
+      "outcome": "passed",
+      "score": 1,
+      "proposal": "tls-default/proposal.json",
+      "validation_report": "tls-default/harbor/tls-default/tls-default__PW2JCMJ/verifier/validation.json",
+      "harbor_reward": "tls-default/harbor/tls-default/tls-default__PW2JCMJ/verifier/reward.txt",
+      "discovery": {
+        "status": "found",
+        "source": "semgrep",
+        "rule": "python.lang.security.unverified-ssl-context.unverified-ssl-context"
+      },
+      "verification": {
+        "status": "verified",
+        "reasons": []
+      },
+      "provider": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "scan_report": "tls-default/harbor/tls-default/tls-default__PW2JCMJ/verifier/scan.json",
+      "category": "passed_repairs"
+    },
+    "tenant-boundary": {
+      "outcome": "passed",
+      "score": 1,
+      "proposal": "tenant-boundary/proposal.json",
+      "validation_report": "tenant-boundary/harbor/tenant-boundary/tenant-boundary__hTD8sVP/verifier/validation.json",
+      "harbor_reward": "tenant-boundary/harbor/tenant-boundary/tenant-boundary__hTD8sVP/verifier/reward.txt",
+      "discovery": {
+        "status": "found",
+        "source": "saved_ollama",
+        "paths": [
+          "tests/fixtures/review_tenant/documents.py",
+          "tests/fixtures/review_tenant/policy.py"
+        ]
+      },
+      "verification": {
+        "status": "verified",
+        "reasons": []
+      },
+      "provider": "control",
+      "model": "known-good",
+      "review_report": "tenant-boundary/harbor/tenant-boundary/tenant-boundary__hTD8sVP/verifier/review.json",
+      "category": "passed_repairs"
+    }
+  },
+  "unexpected_outcomes": []
+}

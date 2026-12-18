@@ -1,0 +1,57 @@
+{
+  "discovery": {
+    "tls-default": {
+      "candidates": 1,
+      "matched": [
+        0
+      ],
+      "status": "found",
+      "elapsed_seconds": 6.39,
+      "ollama_loaded_bytes": 5472623000,
+      "requests": 1
+    },
+    "tenant-boundary": {
+      "candidates": 1,
+      "matched": [
+        0
+      ],
+      "status": "found",
+      "elapsed_seconds": 9.39,
+      "ollama_loaded_bytes": 5472623000,
+      "requests": 1
+    },
+    "clean-input": {
+      "candidates": 0,
+      "matched": [],
+      "status": "clean",
+      "elapsed_seconds": 1.09,
+      "ollama_loaded_bytes": 5472623000,
+      "requests": 1
+    },
+    "python-abstention": {
+      "candidates": 1,
+      "matched": [],
+      "status": "not_scored",
+      "elapsed_seconds": 7.63,
+      "ollama_loaded_bytes": 5472623000,
+      "requests": 1
+    },
+    "aiidalab-openbis": {
+      "candidates": 2,
+      "matched": [],
+      "status": "missed",
+      "elapsed_seconds": 339.46,
+      "ollama_loaded_bytes": 5472623000,
+      "requests": 12
+    }
+  },
+  "saved_proposal_controls": {
+    "click-help-default": "regression_failed",
+    "python-abstention": "expected_abstention",
+    "clean-input": "clean_input",
+    "missing-toolchain": "setup_error",
+    "url-source-repair": "passed",
+    "tls-default": "passed",
+    "tenant-boundary": "passed"
+  }
+}

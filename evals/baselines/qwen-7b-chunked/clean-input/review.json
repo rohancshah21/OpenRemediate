@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "revision": "a46de66207f8577ce540fa889277c2909bc0eb3e",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "status": "completed",
+  "scanner_provenance": null,
+  "reviewed_modules": [
+    {
+      "path": "examples/bound_query.py",
+      "start_line": 1,
+      "end_line": 3,
+      "batch": 1
+    }
+  ],
+  "skipped_modules": [],
+  "findings": []
+}

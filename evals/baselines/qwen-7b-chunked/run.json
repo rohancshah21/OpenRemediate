@@ -1,0 +1,7 @@
+{
+  "model": "qwen2.5-coder:7b",
+  "digest": "dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364",
+  "openremediate": "8256c6420acd7b7ed90113d1a961f90d716d2c8c",
+  "configuration": "chunked-source-only",
+  "max_modules": 12
+}

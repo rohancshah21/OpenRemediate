@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "base_commit": "ec582a6e050a4c5eb1383005bf54d42b8169397c",
+  "finding_origin": "scanner",
+  "scan_finding": {
+    "rule_id": "python.lang.security.unverified-ssl-context.unverified-ssl-context",
+    "analyzer": "semgrep",
+    "start": {
+      "line": 7,
+      "col": 12,
+      "offset": 119
+    },
+    "end": {
+      "line": 7,
+      "col": 44,
+      "offset": 151
+    },
+    "path": "examples/transport.py",
+    "fingerprint": "bb4a05ec98b16d6cfa9af1e55ee34bd4921e8b34ade4a86dc719493260127a3b",
+    "scan_root": ".",
+    "provenance": {
+      "commit_sha": "ec582a6e050a4c5eb1383005bf54d42b8169397c",
+      "working_tree": "clean",
+      "scanner_version": "1.187.0",
+      "ruleset_sha256": "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76",
+      "source_profile": "p/python"
+    }
+  },
+  "path": "examples/transport.py",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "rationale": "Use 'ssl.create_default_context' instead of 'ssl._create_unverified_context' to ensure secure connections.",
+  "diff": "--- a/examples/transport.py\n+++ b/examples/transport.py\n@@ -4,4 +4,4 @@\n \n \n def tls_context():\n-    return ssl._create_unverified_context()\n+    return ssl.create_default_context()\n",
+  "manual_review": null,
+  "source": {
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "ref": "ec582a6e050a4c5eb1383005bf54d42b8169397c"
+  }
+}

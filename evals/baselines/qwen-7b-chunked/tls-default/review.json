@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "revision": "ec582a6e050a4c5eb1383005bf54d42b8169397c",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "status": "completed",
+  "scanner_provenance": null,
+  "reviewed_modules": [
+    {
+      "path": "examples/transport.py",
+      "start_line": 1,
+      "end_line": 7,
+      "batch": 1
+    }
+  ],
+  "skipped_modules": [],
+  "findings": [
+    {
+      "path": "examples/transport.py",
+      "start_line": 6,
+      "end_line": 7,
+      "sources": [
+        {
+          "kind": "ollama",
+          "model": "qwen2.5-coder:7b",
+          "candidate": {
+            "title": "Insecure SSL/TLS Context Creation",
+            "explanation": "The function `tls_context` creates an SSL context without verifying certificates, which can expose the application to man-in-the-middle attacks.",
+            "confidence": "high",
+            "assumptions": [
+              "The function `tls_context` is used to create SSL/TLS contexts for network communications."
+            ],
+            "citations": [
+              {
+                "path": "examples/transport.py",
+                "start_line": 6,
+                "end_line": 7,
+                "excerpts": [
+                  {
+                    "line": 6,
+                    "text": "def tls_context():",
+                    "truncated": false
+                  },
+                  {
+                    "line": 7,
+                    "text": "    return ssl._create_unverified_context()",
+                    "truncated": false
+                  }
+                ]
+              }
+            ],
+            "scanner_fingerprint": null
+          }
+        }
+      ]
+    }
+  ]
+}

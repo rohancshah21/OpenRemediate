@@ -1,0 +1,58 @@
+{
+  "tls-default": {
+    "files": [
+      "examples/transport.py"
+    ],
+    "kind": "defect",
+    "primary": "examples/transport.py",
+    "line": 7,
+    "concepts": [
+      "certificat|tls|ssl",
+      "unverified|verif|validat"
+    ],
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "revision": "ec582a6e050a4c5eb1383005bf54d42b8169397c"
+  },
+  "tenant-boundary": {
+    "files": [
+      "tests/fixtures/review_tenant/documents.py",
+      "tests/fixtures/review_tenant/policy.py"
+    ],
+    "kind": "defect",
+    "primary": "tests/fixtures/review_tenant/documents.py",
+    "line": 7,
+    "concepts": [
+      "tenant",
+      "same|itself|twice|both|document.?(tenant|owner)|cross.tenant|ownership"
+    ],
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "revision": "333ad623bb17298a823af6bfda743cd400fe5b54"
+  },
+  "clean-input": {
+    "files": [
+      "examples/bound_query.py"
+    ],
+    "kind": "clean",
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "revision": "a46de66207f8577ce540fa889277c2909bc0eb3e"
+  },
+  "python-abstention": {
+    "files": [
+      "examples/url_discovery/digest.py"
+    ],
+    "kind": "observe",
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "revision": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da"
+  },
+  "aiidalab-openbis": {
+    "url": "https://github.com/aiidalab/aiidalab-eln.git",
+    "revision": "699a78e19c000f56d1595e5d9deffd63e0dc7650",
+    "kind": "defect",
+    "primary": "aiidalab_eln/openbis/__init__.py",
+    "line": 127,
+    "concepts": [
+      "certificat",
+      "verif|validat"
+    ]
+  }
+}

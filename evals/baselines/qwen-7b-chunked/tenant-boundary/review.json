@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "revision": "333ad623bb17298a823af6bfda743cd400fe5b54",
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "status": "completed",
+  "scanner_provenance": null,
+  "reviewed_modules": [
+    {
+      "path": "tests/fixtures/review_tenant/documents.py",
+      "start_line": 1,
+      "end_line": 9,
+      "batch": 1
+    },
+    {
+      "path": "tests/fixtures/review_tenant/policy.py",
+      "start_line": 1,
+      "end_line": 5,
+      "batch": 1
+    }
+  ],
+  "skipped_modules": [],
+  "findings": [
+    {
+      "path": "tests/fixtures/review_tenant/documents.py",
+      "start_line": 6,
+      "end_line": 8,
+      "sources": [
+        {
+          "kind": "ollama",
+          "model": "qwen2.5-coder:7b",
+          "candidate": {
+            "title": "Potential Logic Error in Document Reading",
+            "explanation": "The function `read_document` checks if the `request_tenant` can read the document by comparing it with itself (`request_tenant == request_tenant`). This condition will always be true, and the function will never raise a `PermissionError` as intended. This logic error could allow unauthorized access to documents.",
+            "confidence": "high",
+            "assumptions": [
+              "The function `can_read_document` is correctly implemented and used in the `read_document` function."
+            ],
+            "citations": [
+              {
+                "path": "tests/fixtures/review_tenant/documents.py",
+                "start_line": 6,
+                "end_line": 8,
+                "excerpts": [
+                  {
+                    "line": 6,
+                    "text": "def read_document(request_tenant: str, document: dict[str, str]) -> str:",
+                    "truncated": false
+                  },
+                  {
+                    "line": 7,
+                    "text": "    if not can_read_document(request_tenant, request_tenant):",
+                    "truncated": false
+                  },
+                  {
+                    "line": 8,
+                    "text": "        raise PermissionError(\"This document belongs to another tenant\")",
+                    "truncated": false
+                  }
+                ]
+              },
+              {
+                "path": "tests/fixtures/review_tenant/policy.py",
+                "start_line": 4,
+                "end_line": 5,
+                "excerpts": [
+                  {
+                    "line": 4,
+                    "text": "def can_read_document(request_tenant: str, document_tenant: str) -> bool:",
+                    "truncated": false
+                  },
+                  {
+                    "line": 5,
+                    "text": "    return request_tenant == document_tenant",
+                    "truncated": false
+                  }
+                ]
+              }
+            ],
+            "scanner_fingerprint": null
+          }
+        }
+      ]
+    }
+  ]
+}

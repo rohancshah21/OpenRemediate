@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "base_commit": "333ad623bb17298a823af6bfda743cd400fe5b54",
+  "path": "tests/fixtures/review_tenant/documents.py",
+  "additional_paths": [
+    "tests/fixtures/review_tenant/policy.py"
+  ],
+  "finding_origin": "ollama_review",
+  "review_finding": {
+    "model": "qwen2.5-coder:7b",
+    "index": 0,
+    "citations": [
+      {
+        "path": "tests/fixtures/review_tenant/documents.py",
+        "start_line": 6,
+        "end_line": 8
+      },
+      {
+        "path": "tests/fixtures/review_tenant/policy.py",
+        "start_line": 4,
+        "end_line": 5
+      }
+    ]
+  },
+  "provider": "control",
+  "model": "known-good",
+  "rationale": "Pass the document tenant and make the authorization inputs explicit.",
+  "diff": "--- a/tests/fixtures/review_tenant/documents.py\n+++ b/tests/fixtures/review_tenant/documents.py\n@@ -4,6 +4,6 @@\n \n \n def read_document(request_tenant: str, document: dict[str, str]) -> str:\n-    if not can_read_document(request_tenant, request_tenant):\n+    if not can_read_document(request_tenant=request_tenant, document_tenant=document[\"tenant\"]):\n         raise PermissionError(\"This document belongs to another tenant\")\n     return document[\"body\"]\n--- a/tests/fixtures/review_tenant/policy.py\n+++ b/tests/fixtures/review_tenant/policy.py\n@@ -1,5 +1,5 @@\n \"\"\"Synthetic tenant membership policy used by the review fixture.\"\"\"\n \n \n-def can_read_document(request_tenant: str, document_tenant: str) -> bool:\n+def can_read_document(*, request_tenant: str, document_tenant: str) -> bool:\n     return request_tenant == document_tenant\n",
+  "manual_review": null,
+  "source": {
+    "url": "https://github.com/rohancshah21/OpenRemediate.git",
+    "ref": "333ad623bb17298a823af6bfda743cd400fe5b54"
+  }
+}

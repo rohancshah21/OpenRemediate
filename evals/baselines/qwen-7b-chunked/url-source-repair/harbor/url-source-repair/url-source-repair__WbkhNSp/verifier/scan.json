@@ -1,0 +1,247 @@
+{
+  "schema_version": 2,
+  "provenance": {
+    "commit_sha": "dc50379a3a6d521a57767c6d7f23bfc45b5bd2da",
+    "working_tree": "clean",
+    "source_profile": "p/python",
+    "scanner_version": "1.187.0",
+    "ruleset_sha256": "fe02c5825aed72db1cfd630f1c58c58e11ce12ab95fcaf92c98c90c81d908b76"
+  },
+  "findings": [
+    {
+      "fingerprint": "0244d60641be6182e8c01f4164745cfbc15661ced67fe47e4b34eccd7c486979",
+      "rule_id": "python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5",
+      "path": "examples/url_discovery/digest.py",
+      "start": {
+        "line": 7,
+        "col": 12,
+        "offset": 138
+      },
+      "end": {
+        "line": 7,
+        "col": 32,
+        "offset": 158
+      },
+      "severity": "WARNING",
+      "message": "Detected MD5 hash algorithm which is considered insecure. MD5 is not collision resistant and is therefore not suitable as a cryptographic signature. Use SHA256 or SHA3 instead.",
+      "analyzer": "semgrep"
+    }
+  ],
+  "scanner": {
+    "analyzer": "semgrep",
+    "configuration": "p/python",
+    "status": "completed",
+    "files_scanned": [
+      "evals/harbor_eval.py",
+      "evals/run.py",
+      "evals/run_benchmark.py",
+      "evals/run_click.py",
+      "evals/run_greeting.py",
+      "evals/shared/generate_proposal.py",
+      "examples/bound_query.py",
+      "examples/formatted_query.py",
+      "examples/url_discovery/digest.py",
+      "openremediate/__init__.py",
+      "openremediate/analyzer.py",
+      "openremediate/analyzers.py",
+      "openremediate/bundle.py",
+      "openremediate/cli.py",
+      "openremediate/context.py",
+      "openremediate/mypy_report.py",
+      "openremediate/mypy_rescan.py",
+      "openremediate/proposal.py",
+      "openremediate/publish.py",
+      "openremediate/remote.py",
+      "openremediate/repository.py",
+      "openremediate/rescan.py",
+      "openremediate/ruff.py",
+      "openremediate/sarif.py",
+      "openremediate/scanner.py",
+      "openremediate/source_profile.py",
+      "openremediate/validation.py",
+      "openremediate/verification.py"
+    ],
+    "skipped_scope": [
+      {
+        "path": ".gitignore",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "LICENSE",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "README.md",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/benchmark.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/clean-input/benchmark/scan.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/clean-input/benchmark/validation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/clean-input/case.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/LICENSE.click",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/benchmark/generation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/benchmark/proposal.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/benchmark/validation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/case.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/controls/upstream.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/click-help-default/tests/regression.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "evals/greeting-abstention/benchmark/validation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting-abstention/case.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting-abstention/controls/manual-review.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting-abstention/controls/qwen-guessed.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/benchmark/generation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/benchmark/proposal.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/benchmark/validation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/case.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/controls/correct.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/controls/wrong-greeting.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/greeting/tests/check.cjs",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/missing-toolchain/benchmark/validation.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/missing-toolchain/case.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/environment/Dockerfile.in",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/environment/docker-compose.yaml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/pins.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/task.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/tests/test.sh",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "evals/shared/tests/verify.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "openremediate/rules.yml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "proposal.json",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "pyproject.toml",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "tests/fixtures/greeting.js",
+        "reason": "unsupported_file"
+      },
+      {
+        "path": "tests/fixtures/mypy_return.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_mypy.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_proposal.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_publish.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_remote.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_sarif.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/test_validation.py",
+        "reason": "not_scanned"
+      },
+      {
+        "path": "tests/verify_scanner.py",
+        "reason": "not_scanned"
+      }
+    ]
+  }
+}
