@@ -160,6 +160,31 @@ class ReviewTest(unittest.TestCase):
         self.assertTrue(all(line["truncated"] for chunk in chunks for line in chunk.excerpts))
         self.assertEqual({line["line"] for chunk in chunks for line in chunk.excerpts}, set(range(1, 16)))
 
+    def test_focused_review_uses_source_based_flagging_criteria(self):
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   return_value={"candidates": []}) as provider:
+            code, report, error = self.review("--focused-context")
+        self.assertEqual(code, 0, error)
+        provider.assert_called_once()
+        payload, prompt, _ = provider.call_args.args
+        self.assertIn("Trace arguments at the call site", prompt)
+        self.assertIn("HTML-escaped", prompt)
+        self.assertEqual({module["path"] for module in payload["modules"]}, {"documents.py", "policy.py"})
+        self.assertEqual(report["status"], "completed")
+
+    def test_focused_review_keeps_helper_only_claim_as_question(self):
+        helper_only = candidate()
+        helper_only["citations"] = helper_only["citations"][1:]
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   return_value={"candidates": [candidate(), helper_only]}):
+            code, report, error = self.review("--focused-context")
+        self.assertEqual(code, 0, error)
+        finding, = report["findings"]
+        self.assertEqual(finding["path"], "documents.py")
+        question, = report["review_questions"]
+        self.assertEqual(question["primary"], "documents.py")
+        self.assertEqual(question["candidate"]["citations"][0]["path"], "policy.py")
+
     def test_cloud_alias_is_rejected_before_sending_source(self):
         self.ollama.return_value = {"remote_host": "https://ollama.com", "remote_model": "cloud"}
         code, report, _ = self.review()

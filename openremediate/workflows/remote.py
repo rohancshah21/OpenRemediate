@@ -71,13 +71,15 @@ class PublicScan:
         parser.add_argument("--ref", default="HEAD", help="Branch, tag, or commit SHA (default: HEAD)")
         parser.add_argument("--model", help="Also review committed Python source with this local Ollama model")
         parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
-        parser.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
+        layout = parser.add_mutually_exclusive_group()
+        layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
+        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions using source-based flagging criteria")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), metavar="1-32")
 
     def run(self, args):
         if args.max_modules is not None and args.model is None:
             raise ValueError("--max-modules requires --model.")
-        if (args.structured_context or args.check_evidence) and args.model is None:
+        if (args.structured_context or args.focused_context or args.check_evidence) and args.model is None:
             raise ValueError("Review options require --model.")
         source = PublicGitSource(args.url, args.ref)
         with TemporaryDirectory(prefix="openremediate-remote-scan-") as directory:
@@ -87,6 +89,7 @@ class PublicScan:
                 review, review_code = PythonReview().review_checkout(
                     repository, revision, args.model, args.max_modules or 12,
                     scan=ScanReport(report) if code == 0 else None, structured=args.structured_context, evidence=args.check_evidence,
+                    focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
                 )
                 report["review"] = review
                 code = code or review_code

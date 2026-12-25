@@ -5,12 +5,12 @@ import json
 import re
 from collections import OrderedDict, defaultdict, deque
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .context import ScanReport, bounded_text
 from .evidence import check_evidence
 from openremediate.repair.proposal import OllamaProvider
-from .related import Module, excerpt_lines, module_names
+from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from openremediate.repository import GitRepository
 from openremediate.scope import is_python_source, python_path
 
@@ -36,6 +36,10 @@ Return an empty list if the evidence does not support a candidate. Do not treat 
 For each candidate, put the defect location first and cite the exact supplied file paths and inclusive line ranges (at most 8 lines each).
 Cite at least two files when the evidence depends on cross-file behavior. State any assumptions, and mark confidence low, medium, or high.
 Use scanner_fingerprint only if a supplied scanner finding describes the same issue and overlaps the first citation. Otherwise use null."""
+DECISION_CRITERIA = """Review the actual code path. Flag only when you can state the observed operation, the source of the relevant data, the missing or defeated protection, and the resulting security consequence.
+Trace arguments at the call site to the callee's parameters. Distinguish caller-supplied values from values read from an existing record; do not assume the caller controls a record field without evidence. Passing the same caller-controlled identity for both sides defeats an equality check. Comparing the authenticated identity with an existing record's owner is a valid check unless a cited path shows the owner can be changed by the caller.
+Treat functions that build HTML markup as output boundaries even if they return a string. Check whether dynamic text is HTML-escaped before interpolation into markup. A function that renders an unconstrained string parameter directly as HTML text has a missing output protection; an escaped parameter in the same text position does not.
+For other calls, use the same standard. Report explicit unsafe settings and missing required protections at clear boundaries. If the claim depends on an unknown data source, missing code, a hypothetical feature, or an invented assumption, leave it out. Cite both the controlling value and the operation when they are on different lines or in different functions."""
 CITATION_PROPERTIES = {
     "path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
 }
@@ -231,6 +235,91 @@ class ReviewSource:
                 "reason": "review_chunk_limit",
             })
 
+    def focused_batches(self, limit):
+        """Prioritize complete functions with explicit call-site behavior."""
+        definitions = {}
+        functions = []
+        for path, lines in self.modules.items():
+            tree = _parse(lines)
+            if tree is None:
+                continue
+            module = Module(path, lines, tree)
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                used = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+                imports = []
+                for statement in tree.body:
+                    if isinstance(statement, (ast.Import, ast.ImportFrom)) and any(
+                        (alias.asname or alias.name.split(".")[0]) in used for alias in statement.names
+                    ):
+                        block = excerpt_lines(lines, statement.lineno, statement.end_lineno)
+                        if len(json.dumps(imports + block)) <= 1024:
+                            imports.extend(block)
+                chunk = ReviewChunk(path, excerpt_lines(lines, _first_line(node), node.end_lineno), imports)
+                if chunk.cost > MAX_CHUNK_BYTES // 2 or len(chunk.excerpts) > MAX_CHUNK_LINES:
+                    continue
+                references = tuple(module.references(node, calls_only=True))
+                calls = [call for call in ast.walk(node) if isinstance(call, ast.Call)]
+                literal_options = sum(
+                    isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+                    for call in calls for keyword in call.keywords
+                )
+                repeated_args = sum(
+                    len(names := [arg.id for arg in call.args if isinstance(arg, ast.Name)]) > len(set(names))
+                    for call in calls
+                )
+                priority = (literal_options, repeated_args, len(references), bool(calls))
+                functions.append((priority, chunk, references))
+                if node in tree.body:
+                    for name in module_names(path):
+                        definitions.setdefault((*name, node.name), []).append(chunk)
+
+        scheduled = set()
+        batches = 0
+        for _, chunk, references in sorted(functions, key=lambda item: item[0], reverse=True):
+            if batches >= limit:
+                break
+            key = (chunk.path, chunk.start, chunk.end)
+            if key in scheduled:
+                continue
+            batch = {chunk.path: chunk}
+            size = chunk.cost
+            for name, _ in references:
+                matches = definitions.get(name, [])
+                if not matches:
+                    parent = PurePosixPath(chunk.path).parent.parts
+                    matches = definitions.get((*parent, *name), [])
+                if len(matches) != 1:
+                    continue
+                helper = matches[0]
+                if helper.path in batch or size + helper.cost > MAX_CHUNK_BYTES:
+                    continue
+                batch[helper.path] = helper
+                size += helper.cost
+            scheduled.update((item.path, item.start, item.end) for item in batch.values())
+            batches += 1
+            if len(batch) > 1 and all(len(self.modules[path]) <= 20 for path in batch):
+                complete = {
+                    path: ReviewChunk(path, excerpt_lines(self.modules[path], 1, len(self.modules[path])))
+                    for path in batch
+                }
+                if sum(item.cost for item in complete.values()) <= MAX_CHUNK_BYTES:
+                    batch = complete
+                    scheduled.update((item.path, item.start, item.end) for item in batch.values())
+            yield batch
+
+        for path, lines in self.modules.items():
+            first = 1
+            for _, start, end in sorted(item for item in scheduled if item[0] == path):
+                if first < start:
+                    self.skipped.append({"path": path, "start_line": first, "end_line": start - 1,
+                                         "reason": "not_selected_for_focused_review"})
+                first = max(first, end + 1)
+            if first <= len(lines):
+                self.skipped.append({"path": path, "start_line": first, "end_line": len(lines),
+                                     "reason": "not_selected_for_focused_review"})
+
 
 class ReviewFindings:
     def __init__(self, scan, revision):
@@ -349,7 +438,9 @@ class PythonReview:
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
         parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
-        parser.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
+        layout = parser.add_mutually_exclusive_group()
+        layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
+        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions using source-based flagging criteria")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=12, metavar="1-32")
 
@@ -365,16 +456,25 @@ class PythonReview:
         if args.revision is not None and revision != args.revision:
             raise ValueError("Requested revision is not a commit.")
         return self.review_checkout(repository, revision, args.model, args.max_modules, args.report,
-                                    structured=args.structured_context, evidence=args.check_evidence)
+                                    structured=args.structured_context, evidence=args.check_evidence,
+                                    focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context)
 
-    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False):
+    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
         source.load(max_modules)
         provider = provider or OllamaProvider(model)
         reviewed = []
+        review_questions = []
         failure = None
-        for number, batch in enumerate(source.batches(structured=structured), start=1):
+        batches = (source.focused_batches(focused_limit) if focused_limit is not None
+                   else source.batches(structured=structured))
+        instructions = INSTRUCTIONS
+        if structured:
+            instructions += "\nUse module_imports as background. Cite only lines in excerpts."
+        if decision_criteria:
+            instructions += "\n" + DECISION_CRITERIA
+        for number, batch in enumerate(batches, start=1):
             if failure is None:
                 try:
                     if number == 1:
@@ -383,8 +483,21 @@ class PythonReview:
                     response = provider.request_structured({
                         "revision": revision, "modules": [chunk.payload for chunk in batch.values()],
                         "scanner_findings": scanner_context,
-                    }, INSTRUCTIONS + ("\nUse module_imports as background. Cite only lines in excerpts." if structured else ""), RESPONSE_PROPERTIES)
-                    findings.merge(findings.candidates(response, batch), scanner_context, provider.model)
+                    }, instructions, RESPONSE_PROPERTIES)
+                    candidates = findings.candidates(response, batch)
+                    if decision_criteria and focused_limit is not None:
+                        primary = next(iter(batch))
+                        grounded = []
+                        for candidate in candidates:
+                            if any(citation["path"] == primary for citation in candidate["citations"]):
+                                grounded.append(candidate)
+                            else:
+                                review_questions.append({
+                                    "reason": "The claim cites supporting code without citing the primary operation.",
+                                    "primary": primary, "candidate": candidate,
+                                })
+                        candidates = grounded
+                    findings.merge(candidates, scanner_context, provider.model)
                 except ValueError as error:
                     failure = {"batch": number, "diagnostic": str(error)}
                 else:
@@ -398,6 +511,7 @@ class PythonReview:
             "scanner_provenance": findings.provenance,
             "reviewed_modules": reviewed, "skipped_modules": sorted(source.skipped, key=lambda item: item["path"]),
             "findings": findings.findings,
+            **({"review_questions": review_questions} if decision_criteria and focused_limit is not None else {}),
             **({"failure": failure} if failure else {}),
         }
         if evidence and reviewed:
