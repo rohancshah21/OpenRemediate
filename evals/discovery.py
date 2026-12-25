@@ -82,6 +82,7 @@ def main():
     parser.add_argument("mode", choices=["run", "score"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
+    parser.add_argument("--structured-context", action="store_true")
     parser.add_argument("--repairs", type=Path, help="Existing Harbor benchmark summary.json")
     args = parser.parse_args()
     directory = args.directory.resolve()
@@ -96,7 +97,7 @@ def main():
         model = next(m for m in HarborEval.ollama_info("tags")["models"] if m["name"] == args.model)
         save(directory / "run.json", {"model": model["name"], "digest": model["digest"],
              "openremediate": GitRepository(ROOT.parent).output("rev-parse", "HEAD"),
-             "configuration": "chunked-source-only", "max_modules": 12})
+             "configuration": "structured-source-only" if args.structured_context else "chunked-source-only", "max_modules": 12})
         if args.repairs:
             save(directory / "repair-summary.json", read(args.repairs))
     config = read(directory / "cases.json")
@@ -110,7 +111,8 @@ def main():
                 repo = ScopedRepository(Path(temp), case.get("files", []))
                 provider = RecordingProvider(args.model, dest)
                 started = time.monotonic()
-                report, _ = PythonReview().review_checkout(repo, case["revision"], args.model, 12, provider=provider)
+                report, _ = PythonReview().review_checkout(repo, case["revision"], args.model, 12, provider=provider,
+                                                            structured=args.structured_context)
                 save(dest / "review.json", report)
                 save(dest / "metrics.json", {"elapsed_seconds": round(time.monotonic() - started, 2),
                      "ollama_loaded_bytes": max(provider.resident_bytes, default=None), "requests": provider.calls})

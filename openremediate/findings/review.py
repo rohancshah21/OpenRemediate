@@ -64,10 +64,12 @@ RESPONSE_PROPERTIES = {
 
 
 class ReviewChunk:
-    def __init__(self, path, excerpts):
+    def __init__(self, path, excerpts, imports=()):
         self.path = path
         self.excerpts = excerpts
         self.payload = {"path": path, "excerpts": excerpts}
+        if imports:
+            self.payload["module_imports"] = imports
         self.cost = len(json.dumps(self.payload))
 
     @property
@@ -146,12 +148,28 @@ class ReviewSource:
         return neighbors
 
     @staticmethod
-    def chunks(path, lines):
+    def chunks(path, lines, *, structured=False):
+        definitions, imports = [], []
+        if structured:
+            try:
+                tree = ast.parse("\n".join(lines))
+            except (SyntaxError, ValueError, RecursionError):
+                tree = ast.Module(body=[])
+            definitions = sorted(
+                (min([node.lineno, *(item.lineno for item in node.decorator_list)]), node.end_lineno)
+                for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+            for node in tree.body:
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    block = excerpt_lines(lines, node.lineno, node.end_lineno)
+                    if len(json.dumps(imports + block)) <= 1024:
+                        imports.extend(block)
+
         empty_payload_size = len(json.dumps({"path": path, "excerpts": []}))
         start = 1
         while start <= len(lines):
             selected = []
-            size = empty_payload_size
+            size = empty_payload_size + (len(json.dumps(imports)) + 24 if imports else 0)
             last = min(start + MAX_CHUNK_LINES - 1, len(lines))
             for excerpt in excerpt_lines(lines, start, last):
                 cost = len(json.dumps(excerpt)) + (2 if selected else 0)
@@ -159,17 +177,23 @@ class ReviewSource:
                     break
                 selected.append(excerpt)
                 size += cost
-            chunk = ReviewChunk(path, selected)
+            end = selected[-1]["line"]
+            boundary = next((first for first, last in definitions
+                             if start < first <= end < last and last - first < MAX_CHUNK_LINES), None)
+            if boundary is not None:
+                selected = selected[:boundary - start]
+            end = selected[-1]["line"]
+            chunk = ReviewChunk(path, selected, [item for item in imports if not start <= item["line"] <= end])
             yield chunk
             if chunk.end == len(lines):
                 break
             overlap = min(CHUNK_OVERLAP, len(selected) // 2)
-            start = chunk.end + 1 - overlap
+            start = boundary if boundary is not None else chunk.end + 1 - overlap
 
-    def batches(self):
+    def batches(self, *, structured=False):
         remaining = OrderedDict()
         for path, lines in self.modules.items():
-            chunks = list(islice(self.chunks(path, lines), MAX_CHUNKS_PER_MODULE))
+            chunks = list(islice(self.chunks(path, lines, structured=structured), MAX_CHUNKS_PER_MODULE))
             remaining[path] = deque(chunks)
             if chunks[-1].end < len(lines):
                 self.skipped.append({
@@ -323,6 +347,7 @@ class PythonReview:
         parser.add_argument("checkout", type=Path, help="Root of an authorized local Git checkout")
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
+        parser.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=12, metavar="1-32")
 
@@ -337,16 +362,17 @@ class PythonReview:
         revision = repository.output("rev-parse", "--verify", f"{args.revision or 'HEAD'}^{{commit}}")
         if args.revision is not None and revision != args.revision:
             raise ValueError("Requested revision is not a commit.")
-        return self.review_checkout(repository, revision, args.model, args.max_modules, args.report)
+        return self.review_checkout(repository, revision, args.model, args.max_modules, args.report,
+                                    structured=args.structured_context)
 
-    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None):
+    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
         source.load(max_modules)
         provider = provider or OllamaProvider(model)
         reviewed = []
         failure = None
-        for number, batch in enumerate(source.batches(), start=1):
+        for number, batch in enumerate(source.batches(structured=structured), start=1):
             if failure is None:
                 try:
                     if number == 1:
@@ -355,7 +381,7 @@ class PythonReview:
                     response = provider.request_structured({
                         "revision": revision, "modules": [chunk.payload for chunk in batch.values()],
                         "scanner_findings": scanner_context,
-                    }, INSTRUCTIONS, RESPONSE_PROPERTIES)
+                    }, INSTRUCTIONS + ("\nUse module_imports as background. Cite only lines in excerpts." if structured else ""), RESPONSE_PROPERTIES)
                     findings.merge(findings.candidates(response, batch), scanner_context, provider.model)
                 except ValueError as error:
                     failure = {"batch": number, "diagnostic": str(error)}
