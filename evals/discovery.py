@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from harbor_eval import GitPin, HarborEval, ROOT
 from openremediate.findings.review import PythonReview
+from openremediate.findings.evidence import check_evidence
 from openremediate.repair.proposal import OllamaProvider
 from openremediate.repository import GitRepository
 
@@ -79,17 +80,41 @@ def score(case, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["run", "score"])
+    parser.add_argument("mode", choices=["run", "score", "check"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", default="qwen2.5-coder:7b")
     parser.add_argument("--structured-context", action="store_true")
+    parser.add_argument("--output", type=Path, help="New output directory for the check mode")
+    parser.add_argument("--cases", type=Path, default=ROOT / "discovery.toml")
     parser.add_argument("--repairs", type=Path, help="Existing Harbor benchmark summary.json")
     args = parser.parse_args()
     directory = args.directory.resolve()
+    if args.mode == "check":
+        if args.output is None:
+            parser.error("check requires --output")
+        args.output.mkdir(parents=True)
+        run = read(directory / "run.json")
+        installed = next(m for m in HarborEval.ollama_info("tags")["models"] if m["name"] == args.model)
+        if run["digest"] != installed["digest"]:
+            raise ValueError("Evidence check requires the same model digest as the discovery run.")
+        save(args.output / "run.json", run)
+        for name, case in read(directory / "cases.json").items():
+            dest = args.output / name
+            dest.mkdir()
+            with TemporaryDirectory() as temp:
+                GitPin(case["url"], case["revision"]).checkout(temp)
+                provider = RecordingProvider(args.model, dest)
+                provider.require_local_model()
+                started = time.monotonic()
+                report = check_evidence(read(directory / name / "review.json"), GitRepository(Path(temp)), provider)
+                save(dest / "review.json", report)
+                save(dest / "metrics.json", {"elapsed_seconds": round(time.monotonic() - started, 2),
+                     "requests": provider.calls, "ollama_loaded_bytes": max(provider.resident_bytes, default=None)})
+        return 0
     live = args.mode == "run"
     if live:
         directory.mkdir(parents=True)
-        config = tomllib.loads((ROOT / "discovery.toml").read_text())
+        config = tomllib.loads(args.cases.read_text())
         for name, case in config.items():
             if "revision" not in case:
                 case.update(tomllib.loads((ROOT / name / "case.toml").read_text())["fixture"])

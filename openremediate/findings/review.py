@@ -8,6 +8,7 @@ from itertools import islice
 from pathlib import Path
 
 from .context import ScanReport, bounded_text
+from .evidence import check_evidence
 from openremediate.repair.proposal import OllamaProvider
 from .related import Module, excerpt_lines, module_names
 from openremediate.repository import GitRepository
@@ -347,6 +348,7 @@ class PythonReview:
         parser.add_argument("checkout", type=Path, help="Root of an authorized local Git checkout")
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
+        parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
         parser.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=12, metavar="1-32")
@@ -363,9 +365,9 @@ class PythonReview:
         if args.revision is not None and revision != args.revision:
             raise ValueError("Requested revision is not a commit.")
         return self.review_checkout(repository, revision, args.model, args.max_modules, args.report,
-                                    structured=args.structured_context)
+                                    structured=args.structured_context, evidence=args.check_evidence)
 
-    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False):
+    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
         source.load(max_modules)
@@ -390,11 +392,14 @@ class PythonReview:
                     continue
             reason = "batch_failed" if number == failure["batch"] else "review_stopped"
             source.skipped.extend({**chunk.location(), "reason": reason} for chunk in batch.values())
-        return {
+        report = {
             "schema_version": 1, "revision": revision, "provider": provider.name, "model": provider.model,
             "status": ("partial" if reviewed else "failed") if failure else "completed",
             "scanner_provenance": findings.provenance,
             "reviewed_modules": reviewed, "skipped_modules": sorted(source.skipped, key=lambda item: item["path"]),
             "findings": findings.findings,
             **({"failure": failure} if failure else {}),
-        }, 2 if failure else 0
+        }
+        if evidence and reviewed:
+            report = check_evidence(report, repository, provider)
+        return report, 2 if failure else 0
