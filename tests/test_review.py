@@ -114,6 +114,50 @@ class ReviewTest(unittest.TestCase):
             self.assertIn("reviewed revision", error)
             model.assert_not_called()
 
+    def test_focused_review_covers_module_level_calls(self):
+        path = self.checkout / "bootstrap.py"
+        path.write_text("import ssl\n\ncontext = ssl._create_unverified_context()\n")
+        self.git("add", path.name)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Add module-level configuration")
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   return_value={"candidates": []}) as model:
+            code, report, error = self.review("--focused-context", "--max-modules", "1")
+        self.assertEqual(code, 0, error)
+        model.assert_called_once()
+        chunk, = model.call_args.args[0]["modules"]
+        self.assertEqual(chunk["path"], "bootstrap.py")
+        self.assertEqual([line["line"] for line in chunk["excerpts"]], [1, 2, 3])
+        self.assertEqual(report["reviewed_modules"][0]["end_line"], 3)
+
+    def test_bad_citation_preserves_other_candidates_and_later_batches(self):
+        path = self.checkout / "later.py"
+        path.write_text("# Source\n" * 125)
+        self.git("add", path.name)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Add a later batch")
+        first = {"candidates": [candidate(path="outside.py"), candidate()]}
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   side_effect=[first, {"candidates": []}]) as model:
+            code, report, error = self.review()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(len(report["findings"]), 1)
+        self.assertEqual(report["rejected_candidates"][0]["index"], 0)
+        self.assertTrue(any(item["path"] == "later.py" and item["end_line"] == 125
+                            for item in report["reviewed_modules"]))
+
+    def test_visible_wide_citation_is_split_to_fit_the_evidence_format(self):
+        from openremediate.findings.related import excerpt_lines
+        from openremediate.findings.review import ReviewChunk, ReviewFindings
+
+        item = candidate()
+        item["citations"] = [{"path": "documents.py", "start_line": 1, "end_line": 15}]
+        chunk = ReviewChunk("documents.py", excerpt_lines(["# Source"] * 15, 1, 15))
+        validated = ReviewFindings.validate_candidate(item, {"documents.py": chunk})
+        self.assertEqual([(entry["start_line"], entry["end_line"]) for entry in validated["citations"]],
+                         [(1, 8), (9, 15)])
+
     def test_review_reports_modules_skipped_by_the_limit(self):
         with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={"candidates": []}):
             code, report, error = self.review("--max-modules", "1")

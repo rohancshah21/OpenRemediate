@@ -73,7 +73,7 @@ class PublicScan:
         parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
         layout = parser.add_mutually_exclusive_group()
         layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
-        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions using source-based flagging criteria")
+        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions and module-level statements")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), metavar="1-32")
 
     def run(self, args):

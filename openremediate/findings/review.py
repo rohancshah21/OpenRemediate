@@ -153,7 +153,7 @@ class ReviewSource:
         return neighbors
 
     @staticmethod
-    def chunks(path, lines, *, structured=False):
+    def chunks(path, lines, *, structured=False, first=1, last=None, byte_limit=MAX_CHUNK_BYTES):
         definitions, imports = [], []
         if structured:
             try:
@@ -171,14 +171,15 @@ class ReviewSource:
                         imports.extend(block)
 
         empty_payload_size = len(json.dumps({"path": path, "excerpts": []}))
-        start = 1
-        while start <= len(lines):
+        start = first
+        end_of_range = len(lines) if last is None else last
+        while start <= end_of_range:
             selected = []
             size = empty_payload_size + (len(json.dumps(imports)) + 24 if imports else 0)
-            last = min(start + MAX_CHUNK_LINES - 1, len(lines))
+            last = min(start + MAX_CHUNK_LINES - 1, end_of_range)
             for excerpt in excerpt_lines(lines, start, last):
                 cost = len(json.dumps(excerpt)) + (2 if selected else 0)
-                if selected and size + cost > MAX_CHUNK_BYTES:
+                if selected and size + cost > byte_limit:
                     break
                 selected.append(excerpt)
                 size += cost
@@ -190,7 +191,7 @@ class ReviewSource:
             end = selected[-1]["line"]
             chunk = ReviewChunk(path, selected, [item for item in imports if not start <= item["line"] <= end])
             yield chunk
-            if chunk.end == len(lines):
+            if chunk.end == end_of_range:
                 break
             overlap = min(CHUNK_OVERLAP, len(selected) // 2)
             start = boundary if boundary is not None else chunk.end + 1 - overlap
@@ -235,10 +236,36 @@ class ReviewSource:
                 "reason": "review_chunk_limit",
             })
 
+    @staticmethod
+    def _focused_priority(nodes, references):
+        calls = [node for node in nodes if isinstance(node, ast.Call)]
+        literal_options = sum(
+            isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+            for call in calls for keyword in call.keywords
+        )
+        repeated_args = sum(
+            len(names := [arg.id for arg in call.args if isinstance(arg, ast.Name)]) > len(set(names))
+            for call in calls
+        )
+        return literal_options, repeated_args, len(references), bool(calls)
+
+    @staticmethod
+    def _module_statement_groups(tree):
+        pending = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if pending:
+                    yield pending
+                    pending = []
+            else:
+                pending.append(node)
+        if pending:
+            yield pending
+
     def focused_batches(self, limit):
-        """Prioritize complete functions with explicit call-site behavior."""
+        """Prioritize bounded executable scope with explicit call-site behavior."""
         definitions = {}
-        functions = []
+        units = []
         for path, lines in self.modules.items():
             tree = _parse(lines)
             if tree is None:
@@ -247,7 +274,8 @@ class ReviewSource:
             for node in ast.walk(tree):
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
-                used = {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+                nodes = list(ast.walk(node))
+                used = {item.id for item in nodes if isinstance(item, ast.Name)}
                 imports = []
                 for statement in tree.body:
                     if isinstance(statement, (ast.Import, ast.ImportFrom)) and any(
@@ -260,24 +288,29 @@ class ReviewSource:
                 if chunk.cost > MAX_CHUNK_BYTES // 2 or len(chunk.excerpts) > MAX_CHUNK_LINES:
                     continue
                 references = tuple(module.references(node, calls_only=True))
-                calls = [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-                literal_options = sum(
-                    isinstance(keyword.value, ast.Constant) and keyword.value.value is False
-                    for call in calls for keyword in call.keywords
-                )
-                repeated_args = sum(
-                    len(names := [arg.id for arg in call.args if isinstance(arg, ast.Name)]) > len(set(names))
-                    for call in calls
-                )
-                priority = (literal_options, repeated_args, len(references), bool(calls))
-                functions.append((priority, chunk, references))
+                units.append((self._focused_priority(nodes, references), chunk, references))
                 if node in tree.body:
                     for name in module_names(path):
                         definitions.setdefault((*name, node.name), []).append(chunk)
 
+            for group in self._module_statement_groups(tree):
+                # Imports and docstrings support other review units but need no standalone request.
+                if not any(not isinstance(node, (ast.Import, ast.ImportFrom))
+                           and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                                    and isinstance(node.value.value, str)) for node in group):
+                    continue
+                span = ast.Module(body=group)
+                references = tuple(module.references(span, calls_only=True))
+                nodes = [node for node in ast.walk(span) if hasattr(node, "lineno")]
+                for chunk in self.chunks(path, lines, first=group[0].lineno,
+                                         last=group[-1].end_lineno, byte_limit=MAX_CHUNK_BYTES // 2):
+                    chunk_nodes = [node for node in nodes if chunk.start <= node.lineno <= chunk.end]
+                    refs = tuple(ref for ref in references if chunk.start <= ref[1] <= chunk.end)
+                    units.append((self._focused_priority(chunk_nodes, refs), chunk, refs))
+
         scheduled = set()
         batches = 0
-        for _, chunk, references in sorted(functions, key=lambda item: item[0], reverse=True):
+        for _, chunk, references in sorted(units, key=lambda item: item[0], reverse=True):
             if batches >= limit:
                 break
             key = (chunk.path, chunk.start, chunk.end)
@@ -359,40 +392,46 @@ class ReviewFindings:
         ][:12]
 
     @staticmethod
-    def candidates(response, batch):
+    def candidates(response):
         items = response.get("candidates") if isinstance(response, dict) else None
         if not isinstance(items, list) or len(items) > MAX_CANDIDATES:
             raise ValueError("Invalid review candidate list.")
-        validated = []
-        for item in items:
-            if not isinstance(item, dict) or item.keys() != CANDIDATE_PROPERTIES.keys():
-                raise ValueError("Invalid review candidate fields.")
-            title = bounded_text(item["title"], "Candidate title", 160)
-            explanation = bounded_text(item["explanation"], "Candidate explanation", 1200)
-            confidence, assumptions = item["confidence"], item["assumptions"]
-            if confidence not in CONFIDENCE or not isinstance(assumptions, list) or len(assumptions) > 4:
-                raise ValueError("Invalid candidate confidence or assumptions.")
-            assumptions = [bounded_text(a, "Assumption", 300) for a in assumptions]
-            citations = item["citations"]
-            if not isinstance(citations, list) or not 1 <= len(citations) <= MAX_CITATIONS:
-                raise ValueError("A candidate must cite at least one supplied source location.")
-            evidence = []
-            for citation in citations:
-                if not isinstance(citation, dict) or citation.keys() != CITATION_PROPERTIES.keys():
-                    raise ValueError("Invalid source citation.")
-                path, start, end = (citation[key] for key in CITATION_PROPERTIES)
-                if (not isinstance(path, str) or path not in batch or type(start) is not int or type(end) is not int
-                        or not batch[path].start <= start <= end <= batch[path].end or end - start >= MAX_CITATION_LINES):
-                    raise ValueError("Source citation falls outside the supplied lines.")
-                evidence.append({**citation, "excerpts": batch[path].citation(start, end)})
-            reference = item["scanner_fingerprint"]
-            if reference is not None and not isinstance(reference, str):
-                raise ValueError("Invalid scanner fingerprint in model response.")
-            validated.append({
-                "title": title, "explanation": explanation, "confidence": confidence,
-                "assumptions": assumptions, "citations": evidence, "scanner_fingerprint": reference,
-            })
-        return validated
+        return items
+
+    @staticmethod
+    def validate_candidate(item, batch):
+        if not isinstance(item, dict) or item.keys() != CANDIDATE_PROPERTIES.keys():
+            raise ValueError("Invalid review candidate fields.")
+        title = bounded_text(item["title"], "Candidate title", 160)
+        explanation = bounded_text(item["explanation"], "Candidate explanation", 1200)
+        confidence, assumptions = item["confidence"], item["assumptions"]
+        if confidence not in CONFIDENCE or not isinstance(assumptions, list) or len(assumptions) > 4:
+            raise ValueError("Invalid candidate confidence or assumptions.")
+        assumptions = [bounded_text(a, "Assumption", 300) for a in assumptions]
+        citations = item["citations"]
+        if not isinstance(citations, list) or not 1 <= len(citations) <= MAX_CITATIONS:
+            raise ValueError("A candidate must cite at least one supplied source location.")
+        evidence = []
+        for citation in citations:
+            if not isinstance(citation, dict) or citation.keys() != CITATION_PROPERTIES.keys():
+                raise ValueError("Invalid source citation.")
+            path, start, end = (citation[key] for key in CITATION_PROPERTIES)
+            if (not isinstance(path, str) or path not in batch or type(start) is not int or type(end) is not int
+                    or not batch[path].start <= start <= end <= batch[path].end):
+                raise ValueError("Source citation falls outside the supplied lines.")
+            for first in range(start, end + 1, MAX_CITATION_LINES):
+                last = min(first + MAX_CITATION_LINES - 1, end)
+                evidence.append({"path": path, "start_line": first, "end_line": last,
+                                 "excerpts": batch[path].citation(first, last)})
+                if len(evidence) > MAX_CITATIONS:
+                    raise ValueError("Source citations exceed the review evidence budget.")
+        reference = item["scanner_fingerprint"]
+        if reference is not None and not isinstance(reference, str):
+            raise ValueError("Invalid scanner fingerprint in model response.")
+        return {
+            "title": title, "explanation": explanation, "confidence": confidence,
+            "assumptions": assumptions, "citations": evidence, "scanner_fingerprint": reference,
+        }
 
     def merge(self, candidates, scanner_context, model):
         supplied = {entry["fingerprint"]: entry for entry in scanner_context}
@@ -440,7 +479,7 @@ class PythonReview:
         parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
         layout = parser.add_mutually_exclusive_group()
         layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
-        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions using source-based flagging criteria")
+        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions and module-level statements")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=12, metavar="1-32")
 
@@ -474,37 +513,50 @@ class PythonReview:
             instructions += "\nUse module_imports as background. Cite only lines in excerpts."
         if decision_criteria:
             instructions += "\n" + DECISION_CRITERIA
+        rejected = []
+        transport_failed = False
         for number, batch in enumerate(batches, start=1):
-            if failure is None:
-                try:
-                    if number == 1:
-                        provider.require_local_model()
-                    scanner_context = findings.scanner_context(batch)
-                    response = provider.request_structured({
-                        "revision": revision, "modules": [chunk.payload for chunk in batch.values()],
-                        "scanner_findings": scanner_context,
-                    }, instructions, RESPONSE_PROPERTIES)
-                    candidates = findings.candidates(response, batch)
-                    if decision_criteria and focused_limit is not None:
-                        primary = next(iter(batch))
-                        grounded = []
-                        for candidate in candidates:
-                            if any(citation["path"] == primary for citation in candidate["citations"]):
-                                grounded.append(candidate)
-                            else:
-                                review_questions.append({
-                                    "reason": "The claim cites supporting code without citing the primary operation.",
-                                    "primary": primary, "candidate": candidate,
-                                })
-                        candidates = grounded
-                    findings.merge(candidates, scanner_context, provider.model)
-                except ValueError as error:
+            if transport_failed:
+                source.skipped.extend({**chunk.location(), "reason": "review_stopped"} for chunk in batch.values())
+                continue
+            try:
+                if number == 1:
+                    provider.require_local_model()
+                scanner_context = findings.scanner_context(batch)
+                response = provider.request_structured({
+                    "revision": revision, "modules": [chunk.payload for chunk in batch.values()],
+                    "scanner_findings": scanner_context,
+                }, instructions, RESPONSE_PROPERTIES)
+                items = findings.candidates(response)
+            except ValueError as error:
+                if failure is None:
                     failure = {"batch": number, "diagnostic": str(error)}
+                source.skipped.extend({**chunk.location(), "reason": "batch_failed"} for chunk in batch.values())
+                transport_failed = True
+                continue
+
+            accepted = 0
+            for index, item in enumerate(items):
+                try:
+                    candidate = findings.validate_candidate(item, batch)
+                    if (decision_criteria and focused_limit is not None
+                            and not any(citation["path"] == next(iter(batch)) for citation in candidate["citations"])):
+                        review_questions.append({
+                            "reason": "The claim cites supporting code without citing the primary operation.",
+                            "primary": next(iter(batch)), "candidate": candidate,
+                        })
+                    else:
+                        findings.merge([candidate], scanner_context, provider.model)
+                except ValueError as error:
+                    rejected.append({"batch": number, "index": index, "diagnostic": str(error)})
                 else:
-                    reviewed.extend({**chunk.location(), "batch": number} for chunk in batch.values())
-                    continue
-            reason = "batch_failed" if number == failure["batch"] else "review_stopped"
-            source.skipped.extend({**chunk.location(), "reason": reason} for chunk in batch.values())
+                    accepted += 1
+            if items and not accepted:
+                if failure is None:
+                    failure = {"batch": number, "diagnostic": rejected[-len(items)]["diagnostic"]}
+                source.skipped.extend({**chunk.location(), "reason": "batch_failed"} for chunk in batch.values())
+            else:
+                reviewed.extend({**chunk.location(), "batch": number} for chunk in batch.values())
         report = {
             "schema_version": 1, "revision": revision, "provider": provider.name, "model": provider.model,
             "status": ("partial" if reviewed else "failed") if failure else "completed",
@@ -512,6 +564,7 @@ class PythonReview:
             "reviewed_modules": reviewed, "skipped_modules": sorted(source.skipped, key=lambda item: item["path"]),
             "findings": findings.findings,
             **({"review_questions": review_questions} if decision_criteria and focused_limit is not None else {}),
+            **({"rejected_candidates": rejected} if rejected else {}),
             **({"failure": failure} if failure else {}),
         }
         if evidence and reviewed:
