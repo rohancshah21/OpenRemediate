@@ -283,3 +283,19 @@ class ReviewTest(unittest.TestCase):
         batches = {item["path"]: item["batch"] for item in report["reviewed_modules"]}
         self.assertEqual(batches["documents.py"], batches["policy.py"])
         self.assertIn("policy.pyi", batches)
+
+
+class PackedFocusedReviewTest(unittest.TestCase):
+    def test_packs_disjoint_units_without_claiming_gap_coverage(self):
+        from openremediate.findings.review import ReviewChunk, packed_focused_batches
+
+        def unit(path, line):
+            return {path: ReviewChunk(path, [{"line": line, "text": "work()", "truncated": False}])}
+
+        (batch, primaries), = list(packed_focused_batches([
+            unit("first.py", 2), unit("first.py", 10), unit("second.py", 3),
+        ]))
+        self.assertEqual(primaries, {"first.py", "second.py"})
+        self.assertEqual([item["start_line"] for item in batch["first.py"].locations()], [2, 10])
+        with self.assertRaisesRegex(ValueError, "gap"):
+            batch["first.py"].citation(2, 10)

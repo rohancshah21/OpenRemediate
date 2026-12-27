@@ -103,8 +103,56 @@ class ReviewChunk:
     def citation(self, start, end):
         return self.excerpts[start - self.start:end - self.start + 1]
 
+    def locations(self):
+        yield self.location()
+
     def location(self):
         return {"path": self.path, "start_line": self.start, "end_line": self.end}
+
+
+class PackedReviewChunk(ReviewChunk):
+    def __init__(self, path, chunks):
+        self.by_line = {line["line"]: line for chunk in chunks for line in chunk.excerpts}
+        imports = {line["line"]: line for chunk in chunks
+                   for line in chunk.payload.get("module_imports", []) if line["line"] not in self.by_line}
+        super().__init__(path, [self.by_line[number] for number in sorted(self.by_line)],
+                         [imports[number] for number in sorted(imports)])
+
+    def citation(self, start, end):
+        if any(number not in self.by_line for number in range(start, end + 1)):
+            raise ValueError("Source citation crosses a gap between supplied excerpts.")
+        return [self.by_line[number] for number in range(start, end + 1)]
+
+    def locations(self):
+        start = previous = self.start
+        for number in sorted(self.by_line):
+            if number > previous + 1:
+                yield {"path": self.path, "start_line": start, "end_line": previous}
+                start = number
+            previous = number
+        yield {"path": self.path, "start_line": start, "end_line": previous}
+
+
+def packed_focused_batches(batches):
+    def pack(units):
+        by_path = defaultdict(list)
+        for unit in units:
+            for path, chunk in unit.items():
+                by_path[path].append(chunk)
+        return {path: chunks[0] if len(chunks) == 1 else PackedReviewChunk(path, chunks)
+                for path, chunks in by_path.items()}
+
+    pending = []
+    for unit in batches:
+        combined = pack([*pending, unit])
+        cost = sum(len(json.dumps(chunk.prompt_payload(True), ensure_ascii=False).encode())
+                   for chunk in combined.values())
+        if pending and (len(pending) == MAX_MODULES_PER_BATCH or cost > MAX_CHUNK_BYTES):
+            yield pack(pending), {next(iter(item)) for item in pending}
+            pending = []
+        pending.append(unit)
+    if pending:
+        yield pack(pending), {next(iter(item)) for item in pending}
 
 
 class ReviewSource:
@@ -550,6 +598,10 @@ class PythonReview:
         failure = None
         batches = (source.focused_batches(focused_limit) if focused_limit is not None
                    else source.batches(structured=structured))
+        if focused_limit is not None and compact_source:
+            batches = packed_focused_batches(batches)
+        else:
+            batches = ((batch, {next(iter(batch))}) for batch in batches)
         instructions = INSTRUCTIONS
         if structured:
             instructions += "\nUse module_imports as background. Cite only lines in excerpts."
@@ -560,9 +612,10 @@ class PythonReview:
         request_options = {"compact_json": True} if compact_source else {}
         rejected = []
         transport_failed = False
-        for number, batch in enumerate(batches, start=1):
+        for number, (batch, primaries) in enumerate(batches, start=1):
             if transport_failed:
-                source.skipped.extend({**chunk.location(), "reason": "review_stopped"} for chunk in batch.values())
+                source.skipped.extend({**location, "reason": "review_stopped"}
+                                      for chunk in batch.values() for location in chunk.locations())
                 continue
             try:
                 if number == 1:
@@ -576,7 +629,8 @@ class PythonReview:
             except ValueError as error:
                 if failure is None:
                     failure = {"batch": number, "diagnostic": str(error)}
-                source.skipped.extend({**chunk.location(), "reason": "batch_failed"} for chunk in batch.values())
+                source.skipped.extend({**location, "reason": "batch_failed"}
+                                      for chunk in batch.values() for location in chunk.locations())
                 transport_failed = True
                 continue
 
@@ -585,10 +639,10 @@ class PythonReview:
                 try:
                     candidate = findings.validate_candidate(item, batch)
                     if (decision_criteria and focused_limit is not None
-                            and not any(citation["path"] == next(iter(batch)) for citation in candidate["citations"])):
+                            and not any(citation["path"] in primaries for citation in candidate["citations"])):
                         review_questions.append({
                             "reason": "The claim cites supporting code without citing the primary operation.",
-                            "primary": next(iter(batch)), "candidate": candidate,
+                            "primary": next(path for path in batch if path in primaries), "candidate": candidate,
                         })
                     else:
                         findings.merge([candidate], scanner_context, provider.model)
@@ -599,9 +653,11 @@ class PythonReview:
             if items and not accepted:
                 if failure is None:
                     failure = {"batch": number, "diagnostic": rejected[-len(items)]["diagnostic"]}
-                source.skipped.extend({**chunk.location(), "reason": "batch_failed"} for chunk in batch.values())
+                source.skipped.extend({**location, "reason": "batch_failed"}
+                                      for chunk in batch.values() for location in chunk.locations())
             else:
-                reviewed.extend({**chunk.location(), "batch": number} for chunk in batch.values())
+                reviewed.extend({**location, "batch": number}
+                                for chunk in batch.values() for location in chunk.locations())
         report = {
             "schema_version": 1, "revision": revision, "provider": provider.name, "model": provider.model,
             "status": ("partial" if reviewed else "failed") if failure else "completed",
