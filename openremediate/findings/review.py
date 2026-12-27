@@ -262,6 +262,29 @@ class ReviewSource:
         if pending:
             yield pending
 
+    def _uncovered_ranges(self, scheduled):
+        for path, lines in self.modules.items():
+            first = 1
+            for _, start, end in sorted(item for item in scheduled if item[0] == path):
+                if first < start:
+                    yield path, first, start - 1
+                first = max(first, end + 1)
+            if first <= len(lines):
+                yield path, first, len(lines)
+
+    def _coverage_chunk(self, scheduled):
+        best, best_score = None, (0, 0)
+        for path, first, last in self._uncovered_ranges(scheduled):
+            for chunk in self.chunks(path, self.modules[path], first=first, last=last):
+                code_lines = sum(
+                    not text.startswith("#")
+                    for item in chunk.excerpts if (text := item["text"].strip())
+                )
+                score = (code_lines, len(chunk.excerpts))
+                if code_lines and score > best_score:
+                    best, best_score = chunk, score
+        return best
+
     def focused_batches(self, limit):
         """Prioritize bounded executable scope with explicit call-site behavior."""
         definitions = {}
@@ -310,8 +333,10 @@ class ReviewSource:
 
         scheduled = set()
         batches = 0
+        coverage_slots = max(1, limit // 4) if limit >= 3 else 0
+        focus_limit = limit - coverage_slots
         for _, chunk, references in sorted(units, key=lambda item: item[0], reverse=True):
-            if batches >= limit:
+            if batches >= focus_limit:
                 break
             key = (chunk.path, chunk.start, chunk.end)
             if key in scheduled:
@@ -342,16 +367,17 @@ class ReviewSource:
                     scheduled.update((item.path, item.start, item.end) for item in batch.values())
             yield batch
 
-        for path, lines in self.modules.items():
-            first = 1
-            for _, start, end in sorted(item for item in scheduled if item[0] == path):
-                if first < start:
-                    self.skipped.append({"path": path, "start_line": first, "end_line": start - 1,
-                                         "reason": "not_selected_for_focused_review"})
-                first = max(first, end + 1)
-            if first <= len(lines):
-                self.skipped.append({"path": path, "start_line": first, "end_line": len(lines),
-                                     "reason": "not_selected_for_focused_review"})
+        remaining = limit - batches if coverage_slots else 0
+        for _ in range(remaining):
+            chunk = self._coverage_chunk(scheduled)
+            if chunk is None:
+                break
+            scheduled.add((chunk.path, chunk.start, chunk.end))
+            yield {chunk.path: chunk}
+
+        for path, first, last in self._uncovered_ranges(scheduled):
+            self.skipped.append({"path": path, "start_line": first, "end_line": last,
+                                 "reason": "not_selected_for_focused_review"})
 
 
 class ReviewFindings:

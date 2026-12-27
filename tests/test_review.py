@@ -130,6 +130,27 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([line["line"] for line in chunk["excerpts"]], [1, 2, 3])
         self.assertEqual(report["reviewed_modules"][0]["end_line"], 3)
 
+    def test_focused_review_reserves_a_request_for_uncovered_source(self):
+        source = ReviewSource(None, "pinned")
+        source.modules = {
+            "anchor.py": ["def configure():", "    return client(verify=False)"],
+            "long_file.py": [
+                "def handle(data):",
+                *["    data = transform(data)"] * 110,
+                "    return data",
+            ],
+            "other.py": ["def run():", "    return work()"],
+        }
+        batches = list(source.focused_batches(3))
+        self.assertEqual(len(batches), 3)
+        self.assertIn("anchor.py", batches[0])
+        self.assertIn("other.py", batches[1])
+        chunk = batches[2]["long_file.py"]
+        self.assertEqual(chunk.start, 1)
+        self.assertGreater(chunk.end, 50)
+        self.assertTrue(any(item["path"] == "long_file.py" and item["start_line"] == chunk.end + 1
+                            for item in source.skipped))
+
     def test_bad_citation_preserves_other_candidates_and_later_batches(self):
         path = self.checkout / "later.py"
         path.write_text("# Source\n" * 125)
