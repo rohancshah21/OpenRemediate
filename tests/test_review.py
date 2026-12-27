@@ -127,7 +127,7 @@ class ReviewTest(unittest.TestCase):
         model.assert_called_once()
         chunk, = model.call_args.args[0]["modules"]
         self.assertEqual(chunk["path"], "bootstrap.py")
-        self.assertEqual([line["line"] for line in chunk["excerpts"]], [1, 2, 3])
+        self.assertEqual(chunk["excerpts"], "1: import ssl\n2: \n3: context = ssl._create_unverified_context()")
         self.assertEqual(report["reviewed_modules"][0]["end_line"], 3)
 
     def test_focused_review_reserves_a_request_for_uncovered_source(self):
@@ -235,7 +235,22 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("Trace arguments at the call site", prompt)
         self.assertIn("HTML-escaped", prompt)
         self.assertEqual({module["path"] for module in payload["modules"]}, {"documents.py", "policy.py"})
+        self.assertIn("Cite only the shortest decisive source lines", prompt)
+        self.assertEqual(provider.call_args.kwargs, {"compact_json": True})
+        for module in payload["modules"]:
+            self.assertTrue(module["excerpts"].startswith("1: "))
         self.assertEqual(report["status"], "completed")
+
+    def test_compact_prompt_preserves_numbering_and_truncation(self):
+        from openremediate.findings.review import ReviewChunk
+
+        chunk = ReviewChunk("fixture.py", [{"line": 8, "text": "    call()", "truncated": True}],
+                            [{"line": 1, "text": "import example", "truncated": False}])
+        self.assertEqual(chunk.prompt_payload(True), {
+            "path": "fixture.py", "excerpts": "8:     call() [truncated]",
+            "module_imports": "1: import example",
+        })
+        self.assertTrue(chunk.citation(8, 8)[0]["truncated"])
 
     def test_focused_review_keeps_helper_only_claim_as_question(self):
         helper_only = candidate()

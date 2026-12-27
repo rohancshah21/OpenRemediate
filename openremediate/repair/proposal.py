@@ -66,12 +66,14 @@ class OllamaProvider:
     def request(self, context):
         return self.request_structured(context, LINE_EDIT_INSTRUCTIONS, LINE_EDIT_PROPERTIES)
 
-    def request_structured(self, context, instructions, properties):
+    def request_structured(self, context, instructions, properties, *, compact_json=False):
         payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+                {"role": "user", "content": json.dumps(
+                    context, ensure_ascii=False, separators=(",", ":") if compact_json else None,
+                )},
             ],
             "stream": False,
             "options": {"temperature": 0, "num_predict": 4096, "num_ctx": 16384},

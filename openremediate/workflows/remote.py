@@ -90,6 +90,7 @@ class PublicScan:
                     repository, revision, args.model, args.max_modules or 12,
                     scan=ScanReport(report) if code == 0 else None, structured=args.structured_context, evidence=args.check_evidence,
                     focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
+                    compact_source=args.focused_context,
                 )
                 report["review"] = review
                 code = code or review_code

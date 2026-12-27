@@ -40,6 +40,10 @@ DECISION_CRITERIA = """Review the actual code path. Flag only when you can state
 Trace arguments at the call site to the callee's parameters. Distinguish caller-supplied values from values read from an existing record; do not assume the caller controls a record field without evidence. Passing the same caller-controlled identity for both sides defeats an equality check. Comparing the authenticated identity with an existing record's owner is a valid check unless a cited path shows the owner can be changed by the caller.
 Treat functions that build HTML markup as output boundaries even if they return a string. Check whether dynamic text is HTML-escaped before interpolation into markup. A function that renders an unconstrained string parameter directly as HTML text has a missing output protection; an escaped parameter in the same text position does not.
 For other calls, use the same standard. Report explicit unsafe settings and missing required protections at clear boundaries. If the claim depends on an unknown data source, missing code, a hypothetical feature, or an invented assumption, leave it out. Cite both the controlling value and the operation when they are on different lines or in different functions."""
+SHORT_CITATIONS = (
+    "\nCite only the shortest decisive source lines, ideally one or two. "
+    "For repeated instances of the same issue, cite one clear example."
+)
 CITATION_PROPERTIES = {
     "path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
 }
@@ -76,6 +80,17 @@ class ReviewChunk:
         if imports:
             self.payload["module_imports"] = imports
         self.cost = len(json.dumps(self.payload))
+
+    def prompt_payload(self, compact):
+        if not compact:
+            return self.payload
+        return {
+            key: value if key == "path" else "\n".join(
+                f'{line["line"]}: {line["text"]}' + (" [truncated]" if line["truncated"] else "")
+                for line in value
+            )
+            for key, value in self.payload.items()
+        }
 
     @property
     def start(self):
@@ -522,9 +537,10 @@ class PythonReview:
             raise ValueError("Requested revision is not a commit.")
         return self.review_checkout(repository, revision, args.model, args.max_modules, args.report,
                                     structured=args.structured_context, evidence=args.check_evidence,
-                                    focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context)
+                                    focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
+                                    compact_source=args.focused_context)
 
-    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False):
+    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False, compact_source=False):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
         source.load(max_modules)
@@ -539,6 +555,9 @@ class PythonReview:
             instructions += "\nUse module_imports as background. Cite only lines in excerpts."
         if decision_criteria:
             instructions += "\n" + DECISION_CRITERIA
+        if compact_source:
+            instructions += SHORT_CITATIONS
+        request_options = {"compact_json": True} if compact_source else {}
         rejected = []
         transport_failed = False
         for number, batch in enumerate(batches, start=1):
@@ -550,9 +569,9 @@ class PythonReview:
                     provider.require_local_model()
                 scanner_context = findings.scanner_context(batch)
                 response = provider.request_structured({
-                    "revision": revision, "modules": [chunk.payload for chunk in batch.values()],
+                    "revision": revision, "modules": [chunk.prompt_payload(compact_source) for chunk in batch.values()],
                     "scanner_findings": scanner_context,
-                }, instructions, RESPONSE_PROPERTIES)
+                }, instructions, RESPONSE_PROPERTIES, **request_options)
                 items = findings.candidates(response)
             except ValueError as error:
                 if failure is None:
