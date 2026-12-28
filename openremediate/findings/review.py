@@ -162,10 +162,20 @@ class ReviewSource:
         self.modules = {}
         self.skipped = []
 
+    @staticmethod
+    def module_priority(path):
+        parts = PurePosixPath(path.lower()).parts
+        name = parts[-1]
+        support_dirs = {"doc", "docs", "example", "examples", "test", "tests",
+                        "testing", "benchmarks", "scripts", "tools"}
+        if (support_dirs.intersection(parts[:-1]) or name.startswith("test_")
+                or name.endswith("_test.py") or name in {"conftest.py", "setup.py", "noxfile.py"}):
+            return 2
+        return 0 if parts[0] == "src" and len(parts) > 1 else 1
+
     def load(self, limit):
-        for path, mode, object_id, size in self.repository.tree_blobs(self.revision):
-            if not is_python_source(path):
-                continue
+        entries = (entry for entry in self.repository.tree_blobs(self.revision) if is_python_source(entry[0]))
+        for path, mode, object_id, size in sorted(entries, key=lambda entry: self.module_priority(entry[0])):
             if mode not in {"100644", "100755"}:
                 reason = "not_a_regular_file"
             elif len(json.dumps(path)) > MAX_CHUNK_BYTES // 2:

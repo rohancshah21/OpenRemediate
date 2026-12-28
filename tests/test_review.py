@@ -186,6 +186,26 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([item["path"] for item in report["reviewed_modules"]], ["documents.py"])
         self.assertEqual(report["skipped_modules"], [{"path": "policy.py", "reason": "module_count_limit"}])
 
+    def test_review_prioritizes_production_modules_over_earlier_support_paths(self):
+        paths = ("docs/example.py", "examples/demo.py", "src/package/feature.py", "src/tests/test_feature.py")
+        for path in paths:
+            file = self.checkout / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("value = True\n")
+        self.git("add", *paths)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Add production and support modules")
+
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   return_value={"candidates": []}):
+            code, report, error = self.review("--max-modules", "1")
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual([item["path"] for item in report["reviewed_modules"]], [paths[2]])
+        self.assertTrue({paths[0], paths[1], paths[3]} <= {
+            item["path"] for item in report["skipped_modules"] if item["reason"] == "module_count_limit"
+        })
+
     def test_large_module_review_keeps_absolute_lines_and_deduplicates_overlap(self):
         path = "large.py"
         lines = ["# filler"] * 190
