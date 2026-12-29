@@ -251,7 +251,9 @@ class ContextBuilder:
 
         first = max(1, start - PADDING)
         last = min(len(lines), end + PADDING, first + MAX_EXCERPT_LINES - 1)
-        related = CommittedRelatedContext(repository, revision).build(path, lines, start) if include_related else []
+        related = []
+        if include_related:
+            related = CommittedRelatedContext(repository, revision).build(path, lines, start, end)
         if review_finding:
             cited = []
             for citation in review_finding["citations"][1:]:

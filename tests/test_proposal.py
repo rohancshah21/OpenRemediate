@@ -154,6 +154,39 @@ class ProposalTest(unittest.TestCase):
         self.assertIn("context budget", error)
         provider.assert_not_called()
 
+    def test_long_method_uses_a_short_pinned_example_of_the_target_call(self):
+        repo = self.source.parent
+        self.source.write_text(
+            "class Other:\n    def unrelated(self): return self.lookup()\n"
+            "class Registry:\n"
+            "    def wrong_receiver(self): return other.lookup()\n"
+            "    def nested(self):\n        def inner(self): return self.lookup()\n"
+            "    def contains(self, key):\n        return self.lookup(key) is not None\n"
+            "    def register(self, key):\n" + "        pass\n" * 20 +
+            "        if (\n            self.lookup(key)\n        ): return\n"
+        )
+        subprocess.run([
+            "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qam", "Add registry",
+        ], cwd=repo, check=True)
+        self.source.write_text("# working tree only\n")
+
+        def related(start, end):
+            code, output, error = invoke(
+                "context", str(repo), "--file", "greeting.py", "--start-line", str(start),
+                "--end-line", str(end), "--description", "Check registration.",
+            )
+            self.assertEqual(code, 0, error)
+            return json.loads(output)["related_excerpts"][0]
+
+        example = related(30, 32)
+        self.assertEqual(example["relationship"], "caller")
+        self.assertEqual((example["start_line"], example["end_line"]), (7, 8))
+        self.assertIn("is not None", example["excerpts"][-1]["text"])
+        self.assertFalse(example["truncated"])
+        self.assertEqual(related(8, 8)["relationship"], "enclosing")
+        self.assertEqual(related(30, 30)["relationship"], "enclosing")
+
     def test_proposal_is_reviewable_and_leaves_source_untouched(self):
         code, output, error = self.propose(json.dumps({
             "rationale": "Update the default greeting.", "manual_review": None,

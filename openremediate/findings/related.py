@@ -208,7 +208,47 @@ class CommittedRelatedContext:
             first = max(first, line - 4)
         return module, relationship, first, last
 
-    def build(self, path, lines, finding_line):
+    @staticmethod
+    def _sibling_caller(primary, boundary, start, end):
+        """Find a short, complete example of the same method call in this class."""
+        if len(boundary) < 2 or not isinstance(boundary[-2], ast.ClassDef):
+            return None
+        owner, current = boundary[-2:]
+        if not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)) or end > current.end_lineno:
+            return None
+
+        def calls(method):
+            args = method.args.posonlyargs + method.args.args
+            if not args or args[0].arg != "self":
+                return
+            pending = list(method.body)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (*DEFINITIONS, ast.Lambda)):
+                    continue
+                if isinstance(node, ast.Call):
+                    parts = _dotted(node.func)
+                    if len(parts) == 2 and parts[0] == "self":
+                        yield parts[1], node.lineno
+                pending.extend(ast.iter_child_nodes(node))
+
+        targets = {name for name, line in calls(current) if start <= line <= end}
+        if not targets:
+            return None
+        examples = []
+        for method in owner.body:
+            if method is current or not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            first = _first_line(method)
+            length = method.end_lineno - first + 1
+            if length <= MAX_LINES_PER_RELATED_FILE and any(name in targets for name, _ in calls(method)):
+                examples.append((length, first, method.end_lineno))
+        if examples:
+            _, first, last = min(examples)
+            return primary, "caller", first, last
+        return None
+
+    def build(self, path, lines, finding_line, finding_end=None):
         tree = _parse(lines)
         if tree is None:
             return []
@@ -217,7 +257,13 @@ class CommittedRelatedContext:
         self._index()
         candidates = []
         if boundary:
-            candidates.append((primary, "enclosing", _first_line(boundary[-1]), boundary[-1].end_lineno))
+            first = _first_line(boundary[-1])
+            end = finding_end or finding_line
+            # Replace a prefix that cannot reach the target with a complete usage example.
+            example = None
+            if end >= first + MAX_LINES_PER_BLOCK:
+                example = self._sibling_caller(primary, boundary, finding_line, end)
+            candidates.append(example or (primary, "enclosing", first, boundary[-1].end_lineno))
         helpers = list(self._take_distinct(self._helpers(primary, boundary[-1] if boundary else tree), 2))
         matches = list(self._callers_and_tests(primary, boundary[0] if boundary else None))
         callers = list(self._take_distinct((item for item in matches if item[1] == "caller"), 2))
