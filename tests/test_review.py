@@ -186,6 +186,15 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([item["path"] for item in report["reviewed_modules"]], ["documents.py"])
         self.assertEqual(report["skipped_modules"], [{"path": "policy.py", "reason": "module_count_limit"}])
 
+    def test_review_distinguishes_coverage_from_findings(self):
+        with patch("openremediate.findings.review.OllamaProvider.request_structured",
+                   return_value={"candidates": []}):
+            code, report, error = self.review("--max-modules", "1")
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["coverage"], {"status": "incomplete", "paths_with_gaps": ["policy.py"]})
+
     def test_review_prioritizes_production_modules_over_earlier_support_paths(self):
         paths = ("docs/example.py", "examples/demo.py", "src/package/feature.py", "src/tests/test_feature.py")
         for path in paths:

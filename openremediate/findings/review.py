@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from .context import ScanReport, bounded_text
 from .evidence import check_evidence
+from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
 from openremediate.repair.proposal import OllamaProvider
 from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from openremediate.repository import GitRepository
@@ -598,7 +599,7 @@ class PythonReview:
                                     focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
                                     compact_source=args.focused_context)
 
-    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False, compact_source=False):
+    def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False, compact_source=False, source_facts=True):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
         source.load(max_modules)
@@ -619,8 +620,10 @@ class PythonReview:
             instructions += "\n" + DECISION_CRITERIA
         if compact_source:
             instructions += SHORT_CITATIONS
+        fact_index = SourceFacts(source.modules) if focused_limit is not None and source_facts else None
         request_options = {"compact_json": True} if compact_source else {}
         rejected = []
+        truncated_paths = set()
         transport_failed = False
         for number, (batch, primaries) in enumerate(batches, start=1):
             if transport_failed:
@@ -631,10 +634,17 @@ class PythonReview:
                 if number == 1:
                     provider.require_local_model()
                 scanner_context = findings.scanner_context(batch)
-                response = provider.request_structured({
+                payload = {
                     "revision": revision, "modules": [chunk.prompt_payload(compact_source) for chunk in batch.values()],
                     "scanner_findings": scanner_context,
-                }, instructions, RESPONSE_PROPERTIES, **request_options)
+                }
+                facts = fact_index.select(chunk.payload for chunk in batch.values()) if fact_index else []
+                if facts:
+                    payload["source_facts"] = facts
+                response = provider.request_structured(
+                    payload, instructions + (SOURCE_FACT_GUIDANCE if facts else ""),
+                    RESPONSE_PROPERTIES, **request_options,
+                )
                 items = findings.candidates(response)
             except ValueError as error:
                 if failure is None:
@@ -666,9 +676,15 @@ class PythonReview:
                 source.skipped.extend({**location, "reason": "batch_failed"}
                                       for chunk in batch.values() for location in chunk.locations())
             else:
+                truncated_paths.update(chunk.path for chunk in batch.values()
+                                       if any(line["truncated"] for line in chunk.excerpts))
                 reviewed.extend({**location, "batch": number}
                                 for chunk in batch.values() for location in chunk.locations())
+        skipped_paths = {item["path"] for item in source.skipped if item["reason"] != "empty_module"}
+        incomplete_paths = sorted(skipped_paths | truncated_paths)
         report = {
+            "coverage": {"status": "incomplete" if incomplete_paths else "complete" if reviewed else "no_source",
+                         "paths_with_gaps": incomplete_paths},
             "schema_version": 1, "revision": revision, "provider": provider.name, "model": provider.model,
             "status": ("partial" if reviewed else "failed") if failure else "completed",
             "scanner_provenance": findings.provenance,
@@ -679,5 +695,5 @@ class PythonReview:
             **({"failure": failure} if failure else {}),
         }
         if evidence and reviewed:
-            report = check_evidence(report, repository, provider)
+            report = check_evidence(report, repository, provider, source_facts=source_facts)
         return report, 2 if failure else 0
