@@ -3,6 +3,7 @@
 import ast
 import json
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import PurePosixPath
 
 from openremediate.scope import is_python_source
@@ -72,6 +73,7 @@ class Module:
     lines: list[str]
     tree: ast.Module
 
+    @cached_property
     def imports(self):
         package = module_names(self.path)[-1]
         if PurePosixPath(self.path).stem != "__init__":
@@ -93,7 +95,7 @@ class Module:
         return bindings
 
     def references(self, tree, *, calls_only=False):
-        bindings = self.imports()
+        bindings = self.imports
         for node in ast.walk(tree):
             if calls_only and not isinstance(node, ast.Call):
                 continue

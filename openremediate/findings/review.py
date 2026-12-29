@@ -7,6 +7,7 @@ from collections import OrderedDict, defaultdict, deque
 from itertools import islice
 from pathlib import Path, PurePosixPath
 
+from .behavior import BehaviorProbe
 from .context import ScanReport, bounded_text
 from .evidence import check_evidence
 from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
@@ -20,7 +21,10 @@ MAX_MODULES_PER_BATCH = 4
 MAX_CHUNK_LINES = 100
 MAX_CHUNK_BYTES = 12 * 1024
 CHUNK_OVERLAP = 12
-MAX_SOURCE_BYTES = 128 * 1024
+MAX_SOURCE_BYTES = 512 * 1024
+MAX_INDEX_BYTES = 12 * 1024 * 1024
+MAX_INDEX_FILES = 256
+MAX_PROBES = 3
 MAX_CHUNKS_PER_MODULE = 24
 MAX_REVIEW_CHUNKS = 64
 MAX_BATCH_BYTES = 24 * 1024
@@ -74,6 +78,8 @@ RESPONSE_PROPERTIES = {
 
 
 class ReviewChunk:
+    probe = None
+
     def __init__(self, path, excerpts, imports=()):
         self.path = path
         self.excerpts = excerpts
@@ -145,6 +151,12 @@ def packed_focused_batches(batches):
 
     pending = []
     for unit in batches:
+        if next(iter(unit.values())).probe:
+            if pending:
+                yield pack(pending), {next(iter(item)) for item in pending}
+                pending = []
+            yield unit, set(unit)
+            continue
         combined = pack([*pending, unit])
         cost = sum(len(json.dumps(chunk.prompt_payload(True), ensure_ascii=False).encode())
                    for chunk in combined.values())
@@ -161,6 +173,7 @@ class ReviewSource:
         self.repository = repository
         self.revision = revision
         self.modules = {}
+        self.probes = []
         self.skipped = []
 
     @staticmethod
@@ -174,18 +187,28 @@ class ReviewSource:
             return 2
         return 0 if parts[0] == "src" and len(parts) > 1 else 1
 
-    def load(self, limit):
+    def load(self, limit, *, focused=False):
+        # A wider local search does not widen the model's module allowance.
+        remaining = MAX_INDEX_BYTES
+        candidates = {}
+        indexed = 0
         entries = (entry for entry in self.repository.tree_blobs(self.revision) if is_python_source(entry[0]))
-        for path, mode, object_id, size in sorted(entries, key=lambda entry: self.module_priority(entry[0])):
+        ordered = sorted(entries, key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
+        for path, mode, object_id, size in ordered:
+            inspect = (focused and path.endswith(".py") and self.module_priority(path) < 2
+                       and indexed < MAX_INDEX_FILES and size <= remaining)
             if mode not in {"100644", "100755"}:
                 reason = "not_a_regular_file"
             elif len(json.dumps(path)) > MAX_CHUNK_BYTES // 2:
                 reason = "path_size_limit"
             elif size > MAX_SOURCE_BYTES:
                 reason = "module_size_limit"
-            elif len(self.modules) >= limit:
+            elif len(candidates) >= limit and not inspect:
                 reason = "module_count_limit"
             else:
+                if inspect:
+                    indexed += 1
+                    remaining -= size
                 blob = self.repository.run("cat-file", "blob", object_id)
                 if blob.returncode:
                     raise self.repository.error(blob)
@@ -196,9 +219,28 @@ class ReviewSource:
                 elif "\0" in raw:
                     reason = "non_text_module"
                 else:
-                    self.modules[path] = lines
+                    probes = []
+                    if inspect:
+                        probes = list(islice(BehaviorProbe.collect(path, lines), MAX_PROBES))
+                    candidates[path] = (lines, probes)
                     continue
             self.skipped.append({"path": path, "reason": reason})
+
+        priority = [path for path, (_, probes) in candidates.items() if probes][:MAX_PROBES]
+        for path in sorted(candidates, key=lambda path: path not in priority):
+            if len(self.modules) == limit:
+                self.skipped.append({"path": path, "reason": "module_count_limit"})
+                continue
+            lines, probes = candidates[path]
+            self.modules[path] = lines
+            self.probes.extend(probes)
+        # Give each candidate module one turn before taking a second probe.
+        seen = set()
+        first, rest = [], []
+        for probe in self.probes:
+            (rest if probe.path in seen else first).append(probe)
+            seen.add(probe.path)
+        self.probes = first + rest
 
     def _neighbors(self):
         by_name = defaultdict(set)
@@ -211,7 +253,7 @@ class ReviewSource:
                 tree = ast.parse("\n".join(lines))
             except (SyntaxError, RecursionError, ValueError):
                 continue
-            for name in Module(path, lines, tree).imports().values():
+            for name in Module(path, lines, tree).imports.values():
                 for length in range(len(name), 0, -1):
                     matches = by_name.get(name[:length], set())
                     if len(matches) > 1:
@@ -347,14 +389,14 @@ class ReviewSource:
                 yield path, first, len(lines)
 
     def _coverage_chunk(self, scheduled):
-        best, best_score = None, (0, 0)
+        best, best_score = None, (False, 0, 0)
         for path, first, last in self._uncovered_ranges(scheduled):
             for chunk in self.chunks(path, self.modules[path], first=first, last=last):
                 code_lines = sum(
                     not text.startswith("#")
                     for item in chunk.excerpts if (text := item["text"].strip())
                 )
-                score = (code_lines, len(chunk.excerpts))
+                score = (self.module_priority(path) < 2 and path.endswith(".py"), code_lines, len(chunk.excerpts))
                 if code_lines and score > best_score:
                     best, best_score = chunk, score
         return best
@@ -407,9 +449,24 @@ class ReviewSource:
 
         scheduled = set()
         batches = 0
-        coverage_slots = max(1, limit // 4) if limit >= 3 else 0
+        for probe in self.probes[:min(MAX_PROBES, limit // 3)]:
+            lines = self.modules[probe.path]
+            pieces = [ReviewChunk(probe.path, excerpt_lines(lines, first, last)) for first, last in probe.ranges]
+            chunk = PackedReviewChunk(probe.path, pieces)
+            if chunk.cost > MAX_CHUNK_BYTES or any(line["truncated"] for line in chunk.excerpts):
+                continue
+            chunk.probe = probe
+            scheduled.update((probe.path, item["start_line"], item["end_line"]) for item in chunk.locations())
+            batches += 1
+            yield {probe.path: chunk}
+        coverage_slots = max(1, limit // 6) if limit >= 3 else 0
         focus_limit = limit - coverage_slots
-        for _, chunk, references in sorted(units, key=lambda item: item[0], reverse=True):
+
+        def priority(item):
+            score, chunk, _ = item
+            return self.module_priority(chunk.path) < 2, not chunk.path.endswith(".pyi"), score
+
+        for _, chunk, references in sorted(units, key=priority, reverse=True):
             if batches >= focus_limit:
                 break
             key = (chunk.path, chunk.start, chunk.end)
@@ -602,7 +659,7 @@ class PythonReview:
     def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False, compact_source=False, source_facts=True):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(repository, revision)
-        source.load(max_modules)
+        source.load(max_modules, focused=focused_limit is not None)
         provider = provider or OllamaProvider(model)
         reviewed = []
         review_questions = []
@@ -638,14 +695,22 @@ class PythonReview:
                     "revision": revision, "modules": [chunk.prompt_payload(compact_source) for chunk in batch.values()],
                     "scanner_findings": scanner_context,
                 }
-                facts = fact_index.select(chunk.payload for chunk in batch.values()) if fact_index else []
-                if facts:
-                    payload["source_facts"] = facts
-                response = provider.request_structured(
-                    payload, instructions + (SOURCE_FACT_GUIDANCE if facts else ""),
-                    RESPONSE_PROPERTIES, **request_options,
-                )
-                items = findings.candidates(response)
+                primary = next(iter(batch.values()))
+                if primary.probe:
+                    # An unrelated scanner result on the same line is not evidence for a protocol discrepancy.
+                    scanner_context = []
+                    payload["scanner_findings"] = []
+                    probe = primary.probe
+                    items = probe.review(provider, payload, source.modules[probe.path][probe.line - 1])
+                else:
+                    facts = fact_index.select(chunk.payload for chunk in batch.values()) if fact_index else []
+                    if facts:
+                        payload["source_facts"] = facts
+                    response = provider.request_structured(
+                        payload, instructions + (SOURCE_FACT_GUIDANCE if facts else ""),
+                        RESPONSE_PROPERTIES, **request_options,
+                    )
+                    items = findings.candidates(response)
             except ValueError as error:
                 if failure is None:
                     failure = {"batch": number, "diagnostic": str(error)}
@@ -658,6 +723,8 @@ class PythonReview:
             for index, item in enumerate(items):
                 try:
                     candidate = findings.validate_candidate(item, batch)
+                    if primary.probe:
+                        candidate["basis"] = "behavior_trace"
                     if (decision_criteria and focused_limit is not None
                             and not any(citation["path"] in primaries for citation in candidate["citations"])):
                         review_questions.append({

@@ -73,7 +73,7 @@ class PublicScan:
         parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
         layout = parser.add_mutually_exclusive_group()
         layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
-        layout.add_argument("--focused-context", action="store_true", help="Review prioritized functions and module-level statements")
+        layout.add_argument("--focused-context", action="store_true", help="Prioritize behavior and focused excerpts (default with --model)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), metavar="1-32")
 
     def run(self, args):
@@ -86,11 +86,11 @@ class PublicScan:
             repository, revision = source.fetch(Path(directory).resolve())
             report, code = self.scan_checkout(repository, revision)
             if args.model is not None:
+                focused = not args.structured_context
                 review, review_code = PythonReview().review_checkout(
                     repository, revision, args.model, args.max_modules or 12,
                     scan=ScanReport(report) if code == 0 else None, structured=args.structured_context, evidence=args.check_evidence,
-                    focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
-                    compact_source=args.focused_context,
+                    focused_limit=12 if focused else None, decision_criteria=focused, compact_source=focused,
                 )
                 report["review"] = review
                 code = code or review_code

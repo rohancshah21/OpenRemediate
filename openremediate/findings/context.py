@@ -149,6 +149,18 @@ class ContextBuilder:
         for field in ("title", "confidence", "assumptions"):
             if field in candidate:
                 evidence[field] = candidate[field]
+        if candidate.get("basis") == "behavior_trace":
+            evidence["basis"] = "behavior_trace"
+            title = bounded_text(candidate.get("title"), "Behavior title", 160)
+            observations = candidate.get("assumptions")
+            if not isinstance(observations, list) or len(observations) != 1:
+                raise ValueError("Expected one behavior observation.")
+            trace = bounded_text(observations[0], "Behavior observation", 300)
+            # Keep the full review in the evidence. Only condense verbose diagnoses
+            # when the source-derived description saves at least half the text.
+            brief = f"{title}. {trace} Preserve defaults and errors for invalid inputs."
+            if len(brief) * 2 <= len(finding["description"]):
+                finding["description"] = brief
         return revision, finding, evidence
 
     @staticmethod
