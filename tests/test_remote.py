@@ -3,8 +3,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from openremediate.findings.issue_location import IssueLocator
 from openremediate.repository import GitRepository
 
 from test_proposal import FIXTURE, invoke
@@ -121,7 +122,7 @@ class PublicIssueTest(unittest.TestCase):
                 model_calls = model.call_args_list
                 self.assertEqual(len(model_calls), 2)
                 sent = model_calls[0].args[0]
-                self.assertIn("hello", sent["excerpts"][0]["lines"][0]["text"])
+                self.assertIn("hello", sent["excerpts"][0]["source"])
                 self.assertEqual(model_calls[1].args[0]["path"], "greeting.py")
                 report = json.loads(output)
                 self.assertEqual(report["validation"]["patch_application"]["status"], "applied")
@@ -139,6 +140,50 @@ class PublicIssueTest(unittest.TestCase):
                     self.assertIn("Update the greeting", sent["description"])
                 else:
                     github.assert_not_called()
+
+    def test_location_prefers_named_implementation_in_large_pinned_module(self):
+        source = self.source / "convert.py"
+        source.write_text(
+            "# module header\f\n" + "# padding\n" * 7000 +
+            "def normalize_value(value):\n"
+            '    """Normalize_value examples.\n' + "    normalize_value(value)\n" * 40 +
+            '    """\n    return value.strip()\n'
+        )
+        (self.source / "test_convert.py").write_text("assert normalize_value('ok') == 'ok'\n")
+        self.git("add", "convert.py", "test_convert.py")
+        self.commit("Add large module and test")
+        source.write_text("# working tree only\n")
+        locator = IssueLocator(GitRepository(self.source), self.git("rev-parse", "HEAD").strip(), None)
+        excerpts = locator.excerpts("normalize_value drops whitespace")
+        self.assertEqual(excerpts[0]["path"], "convert.py")
+        self.assertIn({"line": 7045, "text": "    return value.strip()"}, excerpts[0]["lines"])
+        self.assertTrue(all(len(block["lines"]) <= 15 for block in excerpts))
+
+    def test_issue_search_respects_byte_budget_and_handles_unparseable_source(self):
+        (self.source / "convert.py").write_text("normalize_value(\n")
+        self.git("add", "convert.py")
+        self.commit("Partial syntax")
+        repo = GitRepository(self.source)
+        locator = IssueLocator(repo, self.git("rev-parse", "HEAD").strip(), None)
+        with patch("openremediate.findings.issue_location.MAX_SEARCH_BYTES", 17):
+            matches = locator.excerpts("normalize_value in convert.py")
+        self.assertEqual([block["path"] for block in matches], ["convert.py"])
+        with patch("openremediate.findings.issue_location.MAX_SEARCH_BYTES", 1):
+            self.assertEqual(locator.excerpts("normalize_value in convert.py"), [])
+
+    def test_location_must_cite_visible_lines_even_across_a_gap(self):
+        (self.source / "greeting.py").write_text("def greet():\n\n    return 'hello'\n")
+        self.commit("Add greeting function")
+        provider = Mock()
+        locator = IssueLocator(GitRepository(self.source), self.git("rev-parse", "HEAD").strip(), provider)
+        location = {"excerpt": 1, "start_line": 2, "end_line": 3}
+        provider.request_structured.return_value = {"location": location}
+        with self.assertRaisesRegex(ValueError, "outside the retrieved"):
+            locator.locate("Change greet")
+        location["start_line"] = 1
+        self.assertEqual(locator.locate("Change greet")["end_line"], 3)
+        sent = provider.request_structured.call_args.args[0]
+        self.assertEqual(sent["excerpts"][0]["source"], "1: def greet():\n3:     return 'hello'")
 
     def test_out_of_range_inferred_location_does_not_request_a_patch(self):
         with self.local_transport(), patch(
