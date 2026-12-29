@@ -64,8 +64,7 @@ class ProposalTest(unittest.TestCase):
         self.assertFalse(request["stream"])
         sent = json.loads(request["messages"][1]["content"])
         self.assertEqual(sent["path"], self.record["finding"]["path"])
-        self.assertEqual(sent["excerpts"], self.record["excerpts"])
-        self.assertEqual(sent["related_excerpts"], self.record.get("related_excerpts", []))
+        self.sent = sent
         return result
 
     def test_proposal_receives_related_python_context_from_the_pinned_commit(self):
@@ -133,6 +132,17 @@ class ProposalTest(unittest.TestCase):
             "manual_review": None,
         }))
         self.assertEqual(code, 0, error)
+        self.assertEqual(self.sent["target"], {
+            "start_line": 6, "end_line": 6, "lines": ["        return ssl._create_unverified_context()"],
+        })
+        self.assertIn("if available():", self.sent["prefix"])
+        references = {block["role"]: block for block in self.sent["related_excerpts"]}
+        self.assertEqual(references["caller"]["path"], caller)
+        self.assertEqual(references["caller"]["first_line"], 3)
+        self.assertIn("return tls.tls_context()", references["caller"]["source"])
+        self.assertIn("return True", references["helper"]["source"])
+        self.assertIn("assert connect()", references["test"]["source"])
+        self.assertTrue(references["enclosing"]["truncated"])
         self.assertIn(f"+++ b/{target}", json.loads(output)["diff"])
         self.assertNotIn(caller, json.loads(output)["diff"])
 
@@ -188,6 +198,16 @@ class ProposalTest(unittest.TestCase):
         }))
         self.assertEqual((code, output), (2, ""))
         self.assertIn("supplied excerpt", error)
+
+    def test_partial_range_keeps_explicit_excerpt_boundaries(self):
+        self.record["finding"]["end_line"] = 20
+        self.context.write_text(json.dumps(self.record))
+        code, _, error = self.propose(json.dumps({
+            "rationale": "Missing source.", "replacement": None, "manual_review": "Need the rest.",
+        }))
+        self.assertEqual(code, 0, error)
+        self.assertEqual(self.sent["excerpts"], self.record["excerpts"])
+        self.assertEqual(self.sent["end_line"], 20)
 
     def test_manual_review(self):
         self.record.pop("related_excerpts")
