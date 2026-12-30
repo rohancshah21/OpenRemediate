@@ -2,29 +2,20 @@
 import json
 from copy import deepcopy
 
-from .context import ContextBuilder, bounded_text
-from .related import excerpt_lines
-from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
 from openremediate.scope import python_path
 
+from .context import ContextBuilder, bounded_text
+from .records import object_schema
+from .related import excerpt_lines
+from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
 
 PREMISE_STATES = ["supported", "refuted", "unknown"]
-REFERENCE = {
-    "type": "object",
-    "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "quote": {"type": "string"}},
-    "required": ["path", "line", "quote"],
-    "additionalProperties": False,
-}
-PREMISE = {
-    "type": "object",
-    "properties": {
-        "claim": {"type": "string"},
-        "status": {"type": "string", "enum": PREMISE_STATES},
-        "references": {"type": "array", "items": REFERENCE, "maxItems": 4},
-    },
-    "required": ["claim", "status", "references"],
-    "additionalProperties": False,
-}
+REFERENCE = object_schema({"path": {"type": "string"}, "line": {"type": "integer"}, "quote": {"type": "string"}})
+PREMISE = object_schema({
+    "claim": {"type": "string"},
+    "status": {"type": "string", "enum": PREMISE_STATES},
+    "references": {"type": "array", "items": REFERENCE, "maxItems": 4},
+})
 PROPERTIES = {
     "premises": {"type": "array", "items": PREMISE, "minItems": 1, "maxItems": 4},
     "reason": {"type": "string"},

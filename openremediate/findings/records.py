@@ -1,4 +1,4 @@
-"""Bound file reads before decoding reports or saved repair records."""
+"""Shared file limits and JSON schema helpers for CLI records."""
 
 
 def read_bounded(path, limit, error):
@@ -7,3 +7,8 @@ def read_bounded(path, limit, error):
     if len(raw) > limit:
         raise ValueError(error)
     return raw
+
+
+def object_schema(fields, *, nullable=False):
+    kind = ["object", "null"] if nullable else "object"
+    return {"type": kind, "properties": fields, "required": list(fields), "additionalProperties": False}

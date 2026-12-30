@@ -8,7 +8,6 @@ from pathlib import PurePosixPath
 
 from openremediate.scope import is_python_source
 
-
 MAX_LINE_CHARS = 300
 MAX_RELATED_LINES = 60
 MAX_RELATED_EXCERPTS = 6
@@ -106,6 +105,17 @@ class Module:
                     break
 
 
+def resolve_module(index, name):
+    """Match the longest unambiguous prefix, preferring source over a stub."""
+    for length in range(len(name), 0, -1):
+        paths = index.get(name[:length], ())
+        if len(paths) > 1:
+            paths = [path for path in paths if PurePosixPath(path).suffix == ".py"]
+        if len(paths) == 1:
+            return next(iter(paths)), name[length:length + 1]
+    return None, ()
+
+
 def _is_test_path(path):
     path = PurePosixPath(path)
     return "tests" in path.parts or path.stem.startswith("test_") or path.stem.endswith("_test")
@@ -142,25 +152,25 @@ class CommittedRelatedContext:
 
     def _helpers(self, primary, scope):
         for qualified, _ in primary.references(scope):
-            for length in range(len(qualified), 0, -1):
-                paths = self.modules.get(qualified[:length], [])
-                if len(paths) > 1:
-                    paths = [path for path in paths if PurePosixPath(path).suffix == ".py"]
-                if len(paths) != 1:
-                    continue
-                if paths[0] == primary.path:
-                    break
-                module = self._load(paths[0])
-                if module is not None and module.lines:
-                    name = qualified[length:length + 1]
-                    definition = next(
-                        (node for node in module.tree.body if isinstance(node, DEFINITIONS) and (node.name,) == name),
-                        None,
-                    )
-                    yield module, "helper", _first_line(definition) if definition else 1, (
-                        definition.end_lineno if definition else min(len(module.lines), MAX_LINES_PER_BLOCK)
-                    )
-                break
+            path, name = resolve_module(self.modules, qualified)
+            if path is None or path == primary.path:
+                continue
+            module = self._load(path)
+            if module is None or not module.lines:
+                continue
+            definition = next((node for node in module.tree.body
+                               if isinstance(node, DEFINITIONS) and (node.name,) == name), None)
+            first = _first_line(definition) if definition else 1
+            last = definition.end_lineno if definition else min(len(module.lines), MAX_LINES_PER_BLOCK)
+            yield module, "helper", first, last
+
+    def _references(self, paths, targets):
+        for path in paths:
+            module = self._load(path)
+            if module is not None:
+                calls = module.references(module.tree, calls_only=True)
+                line = next((line for name, line in calls if any(name[:len(t)] == t for t in targets)), None)
+                yield module, line
 
     def _callers_and_tests(self, primary, outer):
         targets = {(*name, *((outer.name,) if outer else ())) for name in module_names(primary.path) if name}
@@ -173,33 +183,24 @@ class CommittedRelatedContext:
         source_paths = [path for path in paths if not _is_test_path(path)]
         test_budget = min(len(test_paths), MAX_CANDIDATE_FILES // 3)
         source_budget = max(0, MAX_CANDIDATE_FILES - test_budget - len(self.loaded))
-        for path in source_paths[:source_budget]:
-            module = self._load(path)
-            if module is None:
-                continue
-            for name, line in module.references(module.tree, calls_only=True):
-                if any(name[:len(target)] == target for target in targets):
-                    boundary = _enclosing(module.tree, line)
-                    if boundary:
-                        related.update((*prefix, boundary[0].name) for prefix in module_names(path) if prefix)
-                    yield self._location(module, "caller", line, boundary)
-                    break
-        fallback_names = {f"test_{PurePosixPath(primary.path).stem}", f"{PurePosixPath(primary.path).stem}_test"}
+        for module, line in self._references(source_paths[:source_budget], targets):
+            if line is not None:
+                boundary = _enclosing(module.tree, line)
+                if boundary:
+                    related.update((*prefix, boundary[0].name) for prefix in module_names(module.path) if prefix)
+                yield self._location(module, "caller", line, boundary)
+
+        stem = PurePosixPath(primary.path).stem
+        fallback_names = {f"test_{stem}", f"{stem}_test"}
         test_paths.sort(key=lambda path: (PurePosixPath(path).stem not in fallback_names, path))
-        for path in test_paths:
-            module = self._load(path)
-            if module is None:
-                continue
-            for name, line in module.references(module.tree, calls_only=True):
-                if any(name[:len(target)] == target for target in related):
-                    yield self._location(module, "test", line, _enclosing(module.tree, line))
-                    break
-            else:
-                if PurePosixPath(path).stem in fallback_names:
-                    test = next((node for node in module.tree.body
-                                 if isinstance(node, DEFINITIONS) and node.name.startswith("test")), None)
-                    if test:
-                        yield self._location(module, "test", test.lineno, [test])
+        for module, line in self._references(test_paths, related):
+            if line is not None:
+                yield self._location(module, "test", line, _enclosing(module.tree, line))
+            elif PurePosixPath(module.path).stem in fallback_names:
+                test = next((node for node in module.tree.body
+                             if isinstance(node, DEFINITIONS) and node.name.startswith("test")), None)
+                if test:
+                    yield self._location(module, "test", test.lineno, [test])
 
     @staticmethod
     def _location(module, relationship, line, boundary):
@@ -211,7 +212,23 @@ class CommittedRelatedContext:
         return module, relationship, first, last
 
     @staticmethod
-    def _sibling_caller(primary, boundary, start, end):
+    def _method_calls(method):
+        args = method.args.posonlyargs + method.args.args
+        if not args or args[0].arg != "self":
+            return
+        pending = list(method.body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (*DEFINITIONS, ast.Lambda)):
+                continue
+            if isinstance(node, ast.Call):
+                parts = _dotted(node.func)
+                if len(parts) == 2 and parts[0] == "self":
+                    yield parts[1], node.lineno
+            pending.extend(ast.iter_child_nodes(node))
+
+    @classmethod
+    def _sibling_caller(cls, primary, boundary, start, end):
         """Find a short, complete example of the same method call in this class."""
         if len(boundary) < 2 or not isinstance(boundary[-2], ast.ClassDef):
             return None
@@ -219,22 +236,7 @@ class CommittedRelatedContext:
         if not isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)) or end > current.end_lineno:
             return None
 
-        def calls(method):
-            args = method.args.posonlyargs + method.args.args
-            if not args or args[0].arg != "self":
-                return
-            pending = list(method.body)
-            while pending:
-                node = pending.pop()
-                if isinstance(node, (*DEFINITIONS, ast.Lambda)):
-                    continue
-                if isinstance(node, ast.Call):
-                    parts = _dotted(node.func)
-                    if len(parts) == 2 and parts[0] == "self":
-                        yield parts[1], node.lineno
-                pending.extend(ast.iter_child_nodes(node))
-
-        targets = {name for name, line in calls(current) if start <= line <= end}
+        targets = {name for name, line in cls._method_calls(current) if start <= line <= end}
         if not targets:
             return None
         examples = []
@@ -243,7 +245,7 @@ class CommittedRelatedContext:
                 continue
             first = _first_line(method)
             length = method.end_lineno - first + 1
-            if length <= MAX_LINES_PER_RELATED_FILE and any(name in targets for name, _ in calls(method)):
+            if length <= MAX_LINES_PER_RELATED_FILE and any(name in targets for name, _ in cls._method_calls(method)):
                 examples.append((length, first, method.end_lineno))
         if examples:
             _, first, last = min(examples)

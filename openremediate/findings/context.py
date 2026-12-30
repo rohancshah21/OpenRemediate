@@ -29,6 +29,23 @@ def bounded_text(value, label, limit):
     return value
 
 
+def behavior_observation(review):
+    traces = review.get("assumptions")
+    if not isinstance(traces, list) or len(traces) != 1:
+        raise ValueError("Expected one behavior observation.")
+    return bounded_text(traces[0], "Behavior observation", 300)
+
+
+def blob_lines(repository, object_id):
+    """Preserve trailing blank lines and distinguish binary blobs from empty files."""
+    blob = repository.run("cat-file", "blob", object_id)
+    if blob.returncode:
+        raise repository.error(blob)
+    if "\0" in blob.stdout:
+        return None
+    return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
+
+
 class ScanReport:
     """Load a versioned scanner report and resolve one fingerprint."""
 
@@ -154,10 +171,7 @@ class ContextBuilder:
         if candidate.get("basis") == "behavior_trace":
             evidence["basis"] = "behavior_trace"
             title = bounded_text(candidate.get("title"), "Behavior title", 160)
-            observations = candidate.get("assumptions")
-            if not isinstance(observations, list) or len(observations) != 1:
-                raise ValueError("Expected one behavior observation.")
-            trace = bounded_text(observations[0], "Behavior observation", 300)
+            trace = behavior_observation(candidate)
             # Keep the full review in the evidence. Only condense verbose diagnoses
             # when the source-derived description saves at least half the text.
             brief = f"{title}. {trace} Preserve defaults and errors for invalid inputs."
@@ -168,24 +182,62 @@ class ContextBuilder:
     @staticmethod
     def _committed_lines(repository, revision, path):
         # Match a literal path and inspect the tree mode before reading any blob.
-        entry = repository.run("--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
-        if entry.returncode:
-            raise repository.error(entry)
-        metadata, _, _ = entry.stdout.partition("\t")
-        mode, _, object_id = (metadata.split() if metadata else ("", "", ""))
+        entry = repository.output("--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+        metadata = entry.partition("\t")[0]
+        mode, _, object_id = metadata.split() if metadata else ("", "", "")
         if mode not in {"100644", "100755"}:
             raise ValueError(f"Source is missing or is not a regular file at {revision}: {path}")
-        size = repository.run("cat-file", "-s", object_id)
-        if size.returncode:
-            raise repository.error(size)
-        if int(size.stdout) > MAX_SOURCE_BYTES:
+        if int(repository.output("cat-file", "-s", object_id)) > MAX_SOURCE_BYTES:
             raise ValueError(f"Source exceeds the 1 MiB limit: {path}")
-        blob = repository.run("cat-file", "blob", object_id)
-        if blob.returncode:
-            raise repository.error(blob)
-        if "\0" in blob.stdout:
+        lines = blob_lines(repository, object_id)
+        if lines is None:
             raise ValueError(f"Source is not a text file: {path}")
-        return blob.stdout.removesuffix("\n").split("\n") if blob.stdout else []
+        return lines
+
+    def _intake(self, args, selection, root, prefix):
+        review, index = getattr(args, "review_report", None), getattr(args, "finding_index", None)
+        sarif = getattr(args, "sarif", None)
+        if review is None and index is not None:
+            raise ValueError("--finding-index requires --review-report.")
+        if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
+            raise ValueError("--revision and --result-id require --sarif.")
+        metadata = {"scan_finding": None}
+        if review is not None or sarif is not None:
+            if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
+                if review is not None:
+                    raise ValueError("Review intake takes its source location and explanation from the selected candidate.")
+                raise ValueError("Analyzer intake takes its source location and message from the selected result.")
+            if review is not None:
+                revision, finding, metadata["review_finding"] = self._review_finding(review, index)
+                return revision, finding, finding["path"], metadata
+            report = SarifReport.read(sarif, max_bytes=MAX_REPORT_BYTES)
+            result = report.select(args.result_id, args.revision, root)
+            path = python_path(result["path"]).as_posix()
+            bounded_text(result["analyzer"], "Analyzer name", 80)
+            bounded_text(result["rule_id"], "Rule ID", 512)
+            bounded_text(result["description"], "Finding message", 4000)
+            if result["analyzer_version"] is not None:
+                bounded_text(result["analyzer_version"], "Analyzer version", 128)
+            metadata["analyzer_finding"] = result
+            return args.revision, {**result, "origin": "sarif", "fingerprint": None}, path, metadata
+        if args.report is None:
+            finding = self._manual_finding(args)
+            return "HEAD", finding, finding["path"].as_posix(), metadata
+
+        if any(value is not None for value in (args.start_line, args.end_line, args.description)):
+            raise ValueError("Line range and description are only accepted with --file.")
+        if selection is None:
+            selection = ScanReport.read(args.report).select(args.fingerprint)
+        provenance, finding = selection
+        path = (prefix / finding["path"]).as_posix()
+        keys = ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
+        metadata["scan_finding"] = {
+            **{k: finding[k] for k in ("rule_id", "analyzer", "start", "end")},
+            "path": path, "fingerprint": finding["fingerprint"], "scan_root": prefix.as_posix(),
+            "provenance": {k: provenance[k] for k in keys if k in provenance},
+        }
+        finding = {k: v for k, v in finding.items() if k not in {"analyzer", "start", "end"}}
+        return provenance["commit_sha"], finding, path, metadata
 
     def build(self, args, *, selection=None, include_related=True):
         try:
@@ -193,62 +245,8 @@ class ContextBuilder:
         except ValueError as error:
             raise ValueError(f"Expected a local Git checkout: {error}") from error
         repository = GitRepository(root, env=self.env)
-        scan_prefix = self.target.relative_to(root)
 
-        scan_finding = analyzer_finding = review_finding = None
-        review = getattr(args, "review_report", None)
-        index = getattr(args, "finding_index", None)
-        if review is None and index is not None:
-            raise ValueError("--finding-index requires --review-report.")
-        sarif = getattr(args, "sarif", None)
-        if sarif is None and any(getattr(args, name, None) is not None for name in ("revision", "result_id")):
-            raise ValueError("--revision and --result-id require --sarif.")
-        if review is not None:
-            if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
-                raise ValueError("Review intake takes its source location and explanation from the selected candidate.")
-            revision, finding, review_finding = self._review_finding(review, index)
-            path = finding["path"]
-        elif sarif is not None:
-            if any(value is not None for value in (args.fingerprint, args.start_line, args.end_line, args.description)):
-                raise ValueError("Analyzer intake takes its source location and message from the selected result.")
-            revision = args.revision
-            analyzer_finding = SarifReport.read(sarif, max_bytes=MAX_REPORT_BYTES).select(args.result_id, revision, root)
-            path = python_path(analyzer_finding["path"]).as_posix()
-            analyzer_finding["analyzer"] = bounded_text(analyzer_finding["analyzer"], "Analyzer name", 80)
-            analyzer_finding["rule_id"] = bounded_text(analyzer_finding["rule_id"], "Rule ID", 512)
-            analyzer_finding["description"] = bounded_text(analyzer_finding["description"], "Finding message", 4000)
-            if analyzer_finding["analyzer_version"] is not None:
-                bounded_text(analyzer_finding["analyzer_version"], "Analyzer version", 128)
-            finding = {
-                **analyzer_finding, "origin": "sarif", "fingerprint": None,
-            }
-        elif args.report is not None:
-            if any(value is not None for value in (args.start_line, args.end_line, args.description)):
-                raise ValueError("Line range and description are only accepted with --file.")
-            if selection is None:
-                selection = ScanReport.read(args.report).select(args.fingerprint)
-            provenance, finding = selection
-            revision = provenance["commit_sha"]
-            path = (scan_prefix / finding["path"]).as_posix()
-            scan_finding = {
-                "rule_id": finding["rule_id"],
-                "analyzer": finding["analyzer"],
-                "start": finding["start"],
-                "end": finding["end"],
-                "path": path,
-                "fingerprint": finding["fingerprint"],
-                "scan_root": scan_prefix.as_posix(),
-                "provenance": {
-                    key: provenance[key]
-                    for key in ("commit_sha", "working_tree", "scanner_version", "ruleset_sha256", "source_profile")
-                    if key in provenance
-                },
-            }
-            finding = {key: value for key, value in finding.items() if key not in {"analyzer", "start", "end"}}
-        else:
-            revision, finding = "HEAD", self._manual_finding(args)
-            path = finding["path"].as_posix()
-
+        revision, finding, path, metadata = self._intake(args, selection, root, self.target.relative_to(root))
         commit = repository.run("rev-parse", "--verify", f"{revision}^{{commit}}")
         if commit.returncode:
             raise ValueError(f"Cannot resolve Git commit {revision}.")
@@ -268,17 +266,15 @@ class ContextBuilder:
         related = []
         if include_related:
             related = CommittedRelatedContext(repository, revision).build(path, lines, start, end)
-        if review_finding:
-            related = self._include_citations(repository, revision, review_finding["citations"][1:], related)
+        if review := metadata.get("review_finding"):
+            related = self._include_citations(repository, revision, review["citations"][1:], related)
         hints = repair_hints(lines, start, end)
         return {
             **({"repair_hints": hints} if hints else {}),
             "schema_version": 1,
             "revision": revision,
             "finding": {**finding, "path": path},
-            "scan_finding": scan_finding,
-            **({"review_finding": review_finding} if review_finding else {}),
-            **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
+            **metadata,
             "excerpts": excerpt_lines(lines, first, last),
             "excerpt_truncated": last < min(len(lines), end + PADDING),
             "related_excerpts": related,

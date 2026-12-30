@@ -75,10 +75,7 @@ class PublicScan:
         parser.add_argument("url", help="Public HTTPS Git URL")
         parser.add_argument("--ref", default="HEAD", help="Branch, tag, or commit SHA (default: HEAD)")
         parser.add_argument("--model", help="Also review committed Python source with this local Ollama model")
-        parser.add_argument("--check-evidence", action="store_true", help="Check each model claim against pinned source")
-        layout = parser.add_mutually_exclusive_group()
-        layout.add_argument("--structured-context", action="store_true", help="Keep functions together and include module imports")
-        layout.add_argument("--focused-context", action="store_true", help="Prioritize behavior and focused excerpts (default with --model)")
+        PythonReview.add_layout_arguments(parser, "Prioritize behavior and focused excerpts (default with --model)")
         parser.add_argument("--max-modules", type=int, choices=range(1, 33), metavar="1-32")
 
     def run(self, args):
@@ -154,9 +151,7 @@ class PublicIssueRun:
         parser.add_argument("--finding-index", type=int, help="Zero-based index in review.findings")
         parser.add_argument("--fingerprint", help="Selected fingerprint from the report")
         ContextBuilder.add_issue_arguments(parser)
-        parser.add_argument("--provider", required=True, choices=[OllamaProvider.name])
-        parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
-        parser.add_argument("--allow-file", action="append", default=[], help="Approve an additional Python file in the context")
+        ProposalGenerator.add_provider_arguments(parser)
         parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
         parser.add_argument(
             "--check", nargs=argparse.REMAINDER,
@@ -182,18 +177,7 @@ class PublicIssueRun:
         if args.finding_index is not None:
             raise ValueError("--finding-index requires --review-report.")
         if args.report is None:
-            if args.fingerprint is not None:
-                raise ValueError("--fingerprint requires --report.")
-            if args.file is not None:
-                if any(value is None for value in (args.start_line, args.end_line, args.description)):
-                    raise ValueError("--file requires --start-line, --end-line, and --description.")
-                python_path(args.file)
-            elif args.start_line is not None or args.end_line is not None:
-                raise ValueError("--start-line and --end-line require --file.")
-            elif (args.issue is None) == (args.description is None):
-                raise ValueError("Supply either --issue or --description to locate the source.")
-            ref = args.ref if args.ref is not None else "HEAD"
-            return PublicGitSource(args.url, ref), ref, None
+            return PublicIssueRun._contributor_source(args)
 
         if any(value is not None for value in (args.ref, args.start_line, args.end_line, args.description)):
             raise ValueError("--ref, line range, and description are only accepted with --file.")
@@ -204,6 +188,21 @@ class PublicIssueRun:
             raise ValueError("Select a finding from a successful scan of the clean, pinned checkout.")
         ref = PublicIssueRun._reported_ref(report.record, args.url)
         return PublicGitSource(args.url, selection[0]["commit_sha"]), ref, selection
+
+    @staticmethod
+    def _contributor_source(args):
+        if args.fingerprint is not None:
+            raise ValueError("--fingerprint requires --report.")
+        if args.file is not None:
+            if any(value is None for value in (args.start_line, args.end_line, args.description)):
+                raise ValueError("--file requires --start-line, --end-line, and --description.")
+            python_path(args.file)
+        elif args.start_line is not None or args.end_line is not None:
+            raise ValueError("--start-line and --end-line require --file.")
+        elif (args.issue is None) == (args.description is None):
+            raise ValueError("Supply either --issue or --description to locate the source.")
+        ref = args.ref if args.ref is not None else "HEAD"
+        return PublicGitSource(args.url, ref), ref, None
 
     @staticmethod
     def _reported_ref(report, url):
@@ -266,9 +265,7 @@ class PublicIssueRun:
             raise ValueError(f"Output directory already exists: {args.output_dir}")
         provider = OllamaProvider(args.model)
         generator = ProposalGenerator(provider)
-        description = args.description
-        if args.issue is not None:
-            description = issue_description(source.url, args.issue)
+        description = issue_description(source.url, args.issue) if args.issue is not None else args.description
         if description is not None:
             description = bounded_text(description, "Description", 4000)
         with TemporaryDirectory(prefix="openremediate-remote-") as directory:
@@ -280,10 +277,10 @@ class PublicIssueRun:
             context_args = args
             if selection is None and args.file is None and args.review_report is None:
                 location = IssueLocator(repository, revision, provider).locate(description)
-                context_args = argparse.Namespace(**{
-                    **vars(args), "file": location["path"], "start_line": location["start_line"],
-                    "end_line": location["end_line"], "description": description,
-                })
+                context_args = argparse.Namespace(**vars(args))
+                context_args.file = location["path"]
+                context_args.start_line, context_args.end_line = location["start_line"], location["end_line"]
+                context_args.description = description
             context = ContextBuilder(repository.path, env=repository.env).build(context_args, selection=selection)
             if context["revision"] != revision:
                 raise ValueError("Fetched checkout does not match the pinned revision.")

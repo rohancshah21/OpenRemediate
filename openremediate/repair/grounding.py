@@ -3,6 +3,7 @@
 import ast
 import builtins
 import symtable
+from dataclasses import dataclass
 from textwrap import dedent
 
 from openremediate.findings.related import _enclosing, _parse
@@ -138,39 +139,45 @@ def check_edit(lines, first, edit, *, fragment=False):
     return None
 
 
-class ExpressionEdit:
+@dataclass(eq=False)
+class _LineEdit:
+    line: int
+    text: str
+
+    @property
+    def indent(self):
+        return self.text[:len(self.text) - len(self.text.lstrip())]
+
+    def result(self, rationale, lines=None, reason=None):
+        edit = None if lines is None else {"start_line": self.line, "end_line": self.line, "lines": lines}
+        return {"rationale": rationale, "replacement": edit, "manual_review": reason}
+
+
+@dataclass(eq=False)
+class ExpressionEdit(_LineEdit):
     """Limit an unambiguous single-statement change to Python expressions."""
 
-    def __init__(self, line, text, guard):
-        self.line = line
-        self.text = text
-        self.guard = guard
+    guard: bool
 
     @classmethod
     def select(cls, payload):
         target = payload["target"]
-        if len(target["lines"]) == 1 and "observation" in payload:
-            branch = BranchEdit.select(payload)
-            if branch:
-                return branch
-        if "repair_hints" not in payload or len(target["lines"]) != 1:
+        if len(target["lines"]) != 1:
+            return None
+        if "observation" in payload and (branch := BranchEdit.select(payload)):
+            return branch
+        if "repair_hints" not in payload:
             return None
         text, = target["lines"]
-        tree = _parse([text.lstrip()])
-        if not tree or len(tree.body) != 1:
-            return None
-        stmt, = tree.body
-        if isinstance(stmt, ast.Return) and stmt.value is not None and "#" not in text:
-            return cls(target["start_line"], text, False)
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            for item in payload["related_excerpts"]:
-                if item["role"] != "citation" or item.get("truncated"):
-                    continue
-                example = _parse(dedent(item["source"]).splitlines())
-                if example and len(example.body) == 1 and isinstance(example.body[0], ast.If):
-                    branch = example.body[0]
-                    if not branch.orelse and len(branch.body) == 1 and isinstance(branch.body[0], ast.Return):
-                        return cls(target["start_line"], text, True)
+        match _parse([text.lstrip()]):
+            case ast.Module(body=[ast.Return(value=ast.expr())]) if "#" not in text:
+                return cls(target["start_line"], text, False)
+            case ast.Module(body=[ast.Expr(value=ast.Call())]):
+                for item in payload["related_excerpts"]:
+                    if item["role"] == "citation" and not item.get("truncated"):
+                        match _parse(dedent(item["source"]).splitlines()):
+                            case ast.Module(body=[ast.If(body=[ast.Return()], orelse=[])]):
+                                return cls(target["start_line"], text, True)
         return None
 
     @staticmethod
@@ -179,15 +186,12 @@ class ExpressionEdit:
         if not isinstance(value, str) or not value.strip() or len(value) > 600:
             raise ValueError("Expected one Python expression.")
         try:
-            statements = ast.parse(value.strip()).body
-            if len(statements) != 1:
-                raise ValueError
-            node, = statements
+            node, = ast.parse(value.strip()).body
             if isinstance(node, ast.If) and condition is not None:
                 test = ast.parse(condition, mode="eval").body
-                if node.orelse or len(node.body) != 1 or ast.dump(node.test) != ast.dump(test):
+                if node.orelse or ast.dump(node.test) != ast.dump(test):
                     raise ValueError
-                node = node.body[0]
+                node, = node.body
                 if not isinstance(node, ast.Return):
                     raise ValueError
             if not isinstance(node, (ast.Expr, ast.Return)) or node.value is None:
@@ -226,37 +230,33 @@ class ExpressionEdit:
         result = provider.request_structured(payload, instructions, properties, compact_json=True)
         if not isinstance(result, dict) or result.keys() != properties.keys():
             raise ValueError("Expected a structured expression repair.")
-        expression = result["expression"]
-        condition = result.get("condition")
-        replacement = None
+        expression, condition = result["expression"], result.get("condition")
         if result["manual_review"] is not None:
             if expression is not None or condition is not None:
                 raise ValueError("Manual review cannot include an edit.")
-        else:
-            if self.guard:
-                if not isinstance(condition, str) or len(condition) > 300 or "\n" in condition:
-                    raise ValueError("Expected one Python condition.")
-                try:
-                    condition = ast.unparse(ast.parse(condition.strip(), mode="eval").body)
-                except (SyntaxError, ValueError, RecursionError) as error:
-                    raise ValueError("Invalid Python condition.") from error
-            expression = self._expression(expression, condition)
-            indent = self.text[:len(self.text) - len(self.text.lstrip())]
-            lines = [f"{indent}return {expression}"]
-            if self.guard:
-                step = "\t" if "\t" in indent else "    "
-                lines = [f"{indent}if {condition}:", f"{indent}{step}return {expression}", self.text]
-            replacement = {"start_line": self.line, "end_line": self.line, "lines": lines}
-        return {"rationale": result["rationale"], "replacement": replacement, "manual_review": result["manual_review"]}
+            return self.result(result["rationale"], reason=result["manual_review"])
+
+        if self.guard:
+            if not isinstance(condition, str) or len(condition) > 300 or "\n" in condition:
+                raise ValueError("Expected one Python condition.")
+            try:
+                condition = ast.unparse(ast.parse(condition.strip(), mode="eval").body)
+            except (SyntaxError, ValueError, RecursionError) as error:
+                raise ValueError("Invalid Python condition.") from error
+        expression = self._expression(expression, condition)
+        indent = self.indent
+        lines = [f"{indent}return {expression}"]
+        if self.guard:
+            step = "\t" if "\t" in indent else "    "
+            lines = [f"{indent}if {condition}:", f"{indent}{step}return {expression}", self.text]
+        return self.result(result["rationale"], lines)
 
 
-class BranchEdit:
+@dataclass(eq=False)
+class BranchEdit(_LineEdit):
     """Constrain a one-input decision to an expression while preserving its suite."""
 
-    def __init__(self, line, text, name):
-        self.line = line
-        self.text = text
-        self.name = name
+    name: str
 
     @classmethod
     def select(cls, payload):
@@ -295,26 +295,20 @@ class BranchEdit:
         if not isinstance(result, dict) or result.keys() != properties.keys():
             raise ValueError("Expected a structured branch repair.")
         edit, expr, reason = result["edit"], result["expression"], result["manual_review"]
-        rationale = result["rationale"]
-        replacement = None
         if edit == "abstain":
             if expr is not None or not reason:
                 raise ValueError("Manual review requires a reason and no edit.")
-        elif edit in ("condition", "prepare") and reason is None:
-            value = self._value(expr, edit)
-            indent = self.text[:len(self.text) - len(self.text.lstrip())]
-            if edit == "prepare":
-                lines = [f"{indent}{self.name} = {value}", self.text]
-                action = f"Prepare {self.name} before the original condition."
-            else:
-                lines = [f"{indent}if {value}:"]
-                action = f"Change the condition on {self.name} and preserve its body."
-            # Describe the emitted edit and its evidence, without inventing a cause.
-            rationale = f"{action} {payload['observation']}"
-            replacement = {"start_line": self.line, "end_line": self.line, "lines": lines}
-        else:
+            return self.result(result["rationale"], reason=reason)
+        if edit not in ("condition", "prepare") or reason is not None:
             raise ValueError("Expected one branch edit or manual review.")
-        return {"rationale": rationale, "replacement": replacement, "manual_review": reason}
+        value = self._value(expr, edit)
+        if edit == "prepare":
+            lines = [f"{self.indent}{self.name} = {value}", self.text]
+            action = f"Prepare {self.name} before the original condition."
+        else:
+            lines = [f"{self.indent}if {value}:"]
+            action = f"Change the condition on {self.name} and preserve its body."
+        return self.result(f"{action} {payload['observation']}", lines)
 
     def _value(self, expression, edit):
         if not isinstance(expression, str) or len(expression) > 300:
@@ -387,10 +381,6 @@ class PredicateEdit(BranchEdit):
         condition = response["condition"]
         if condition in (name, "manual_review"):
             reason = "No supported change to the original condition."
-            return {"rationale": reason, "replacement": None, "manual_review": reason}
-        indent = self.text[:len(self.text) - len(self.text.lstrip())]
-        return {
-            "rationale": f"Test {condition} while keeping the original value. {payload['observation']}",
-            "replacement": {"start_line": self.line, "end_line": self.line, "lines": [f"{indent}if {condition}:"]},
-            "manual_review": None,
-        }
+            return self.result(reason, reason=reason)
+        rationale = f"Test {condition} while keeping the original value. {payload['observation']}"
+        return self.result(rationale, [f"{self.indent}if {condition}:"])
