@@ -4,10 +4,10 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from openremediate.repository import GitRepository
 from openremediate.analysis.rescan import FindingRescan
-from .verification import verification_verdict
+from openremediate.repository import GitRepository
 
+from .verification import verification_verdict
 
 MAX_CHECK_OUTPUT_BYTES = 4096
 CHECK_TIMEOUT = 60
@@ -29,7 +29,7 @@ class BehaviorCheck:
             try:
                 result = subprocess.run(
                     self.command, cwd=checkout, env=self.env, stdin=subprocess.DEVNULL,
-                    stdout=stdout, stderr=stderr, timeout=CHECK_TIMEOUT,
+                    stdout=stdout, stderr=stderr, timeout=CHECK_TIMEOUT, check=False,
                 )
                 outcome = check_result("passed" if result.returncode == 0 else "failed", exit_code=result.returncode)
             except subprocess.TimeoutExpired:
@@ -94,7 +94,8 @@ class ValidationService:
         ):
             raise ValueError("Imported analyzer finding must match the proposal's base commit and file.")
         scan_finding = proposal.record.get("scan_finding") if analyzer_finding is None else None
-        if proposal.record.get("finding_origin") == "ollama_review" and (
+        origin = proposal.record.get("finding_origin")
+        if origin == "ollama_review" and (
             scan_finding is not None or analyzer_finding is not None or not proposal.record.get("review_finding")
         ):
             raise ValueError("An Ollama-only proposal requires review evidence without a scanner finding.")
@@ -130,7 +131,7 @@ class ValidationService:
             else:
                 scanner = self.rescan.run(
                     base.path if base else None, patched.path if applied else None, scan_finding,
-                    proposal.record.get("finding_origin"), diff.path, revision, actual_diffs,
+                    origin, diff.path, revision, actual_diffs,
                 )
             if check is None:
                 before = after = check_result("omitted", reason="No behavior check was supplied.")
@@ -138,7 +139,7 @@ class ValidationService:
                 before = check.run(base.path)
                 after = (
                     check.run(patched.path)
-                    if application["status"] == "applied"
+                    if applied
                     else check_result("skipped", reason="Patch application failed.")
                 )
 
@@ -148,13 +149,15 @@ class ValidationService:
             "diff_sha256": diff.digest(),
             "patch_application": application,
             "scanner": scanner,
-            **({"verification_basis": "behavior", "review_finding": proposal.record.get("review_finding")}
-               if proposal.record.get("finding_origin") == "ollama_review" else {}),
-            **({"files_changed": list(diff.paths)} if len(diff.paths) > 1 else {}),
-            "check_command": command,
-            **({"analyzer_finding": analyzer_finding} if analyzer_finding is not None else {}),
-            "checks": {"base": before, "patched": after},
         }
+        if origin == "ollama_review":
+            report.update(verification_basis="behavior", review_finding=proposal.record["review_finding"])
+        if len(diff.paths) > 1:
+            report["files_changed"] = list(diff.paths)
+        report["check_command"] = command
+        if analyzer_finding is not None:
+            report["analyzer_finding"] = analyzer_finding
+        report["checks"] = {"base": before, "patched": after}
         report["verification"] = verification_verdict(report, check_required=check is not None)
-        success = application["status"] == "applied" and after["status"] in {"passed", "omitted"}
+        success = applied and after["status"] in {"passed", "omitted"}
         return report, 0 if success else 1

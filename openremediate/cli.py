@@ -5,16 +5,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-from openremediate.repair.bundle import ValidationBundle
+from openremediate.analysis.scanner import SemgrepScanner
 from openremediate.findings.context import ContextBuilder
-from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
+from openremediate.findings.review import PythonReview
+from openremediate.findings.triage import FindingTriage
+from openremediate.repair.bundle import ValidationBundle
+from openremediate.repair.proposal import (
+    OllamaProvider,
+    ProposalGenerator,
+    SavedProposal,
+)
+from openremediate.repair.validation import ValidationService
+from openremediate.repository import GitRepository
 from openremediate.workflows.publish import BundlePublisher
 from openremediate.workflows.remote import PublicIssueRun, PublicScan
-from openremediate.repository import GitRepository
-from openremediate.findings.review import PythonReview
-from openremediate.analysis.scanner import SemgrepScanner
-from openremediate.findings.triage import FindingTriage
-from openremediate.repair.validation import ValidationService
 
 
 class OpenRemediateCLI:
@@ -26,22 +30,20 @@ class OpenRemediateCLI:
         self.scan_parser.add_argument("--public-profile", action="store_true", help="Run the URL scan profile on a clean Git checkout")
         self.context_parser = commands.add_parser("context", help="Read committed source for a finding")
         ContextBuilder.add_arguments(self.context_parser)
-        proposal = commands.add_parser("propose", help="Generate a patch proposal from saved context")
-        ProposalGenerator.add_arguments(proposal)
-        validation = commands.add_parser("validate", help="Replay a saved patch and behavior check")
-        ValidationService.add_arguments(validation)
-        replay = commands.add_parser("replay", help="Verify and rerun a saved validation bundle")
-        ValidationBundle.add_arguments(replay)
-        from_url = commands.add_parser("from-url", help="Propose and validate a change in a public Git repository")
-        PublicIssueRun.add_arguments(from_url)
-        scan_url = commands.add_parser("scan-url", help="Scan a pinned public Git checkout")
-        PublicScan.add_arguments(scan_url)
-        triage = commands.add_parser("triage", help="Rank discovered findings with local Ollama")
-        FindingTriage.add_arguments(triage)
-        review = commands.add_parser("review", help="Review committed Python source with local Ollama")
-        PythonReview.add_arguments(review)
-        publish = commands.add_parser("publish", help="Publish a reviewed bundle as a draft GitHub pull request")
-        BundlePublisher.add_arguments(publish)
+        ProposalGenerator.add_arguments(commands.add_parser("propose", help="Generate a patch proposal from saved context"))
+        ValidationService.add_arguments(commands.add_parser("validate", help="Replay a saved patch and behavior check"))
+        ValidationBundle.add_arguments(commands.add_parser("replay", help="Verify and rerun a saved validation bundle"))
+
+        # Workflows share the same add_arguments(parser) and run(args) interface.
+        self.workflows = {
+            "from-url": (PublicIssueRun, "Propose and validate a change in a public Git repository"),
+            "scan-url": (PublicScan, "Scan a pinned public Git checkout"),
+            "triage": (FindingTriage, "Rank discovered findings with local Ollama"),
+            "review": (PythonReview, "Review committed Python source with local Ollama"),
+            "publish": (BundlePublisher, "Publish a reviewed bundle as a draft GitHub pull request"),
+        }
+        for name, (workflow, description) in self.workflows.items():
+            workflow.add_arguments(commands.add_parser(name, help=description))
 
     def run(self, argv=None):
         args = self.parser.parse_args(argv)
@@ -55,16 +57,9 @@ class OpenRemediateCLI:
         return code
 
     def _dispatch(self, args):
-        if args.command == "triage":
-            return FindingTriage().run(args)
-        if args.command == "review":
-            return PythonReview().run(args)
-        if args.command == "publish":
-            return BundlePublisher().run(args)
-        if args.command == "scan-url":
-            return PublicScan().run(args)
-        if args.command == "from-url":
-            return PublicIssueRun().run(args)
+        if args.command in self.workflows:
+            workflow, _ = self.workflows[args.command]
+            return workflow().run(args)
         if args.command == "validate":
             return self._validate(args)
         if args.command == "replay":
@@ -76,15 +71,17 @@ class OpenRemediateCLI:
         parser = self.scan_parser if args.command == "scan" else self.context_parser
         if not target.is_dir():
             parser.error(f"expected an existing local directory: {target}")
-        if args.command == "scan":
-            if args.public_profile:
-                repository = GitRepository(target)
-                provenance = repository.provenance()
-                if not provenance["commit_sha"] or provenance["working_tree"] != "clean" or target != repository.root():
-                    raise ValueError("--public-profile requires a clean Git checkout root with a commit.")
-                return PublicScan.scan_checkout(repository, provenance["commit_sha"])
+        if args.command == "context":
+            return ContextBuilder(target).build(args), 0
+        if not args.public_profile:
             return SemgrepScanner(target).scan(), 0
-        return ContextBuilder(target).build(args), 0
+
+        repository = GitRepository(target)
+        provenance = repository.provenance()
+        revision = provenance["commit_sha"]
+        if not revision or provenance["working_tree"] != "clean" or target != repository.root():
+            raise ValueError("--public-profile requires a clean Git checkout root with a commit.")
+        return PublicScan.scan_checkout(repository, revision)
 
     @staticmethod
     def _validate(args):

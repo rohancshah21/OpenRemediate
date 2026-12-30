@@ -4,9 +4,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .proposal import SavedProposal
-from .validation import ValidationService
+from .validation import ValidationService, check_result
 from .verification import verification_verdict
-
 
 MAX_BUNDLE_BYTES = 1024 * 1024
 
@@ -98,11 +97,9 @@ class ValidationBundle:
         report["recorded_check_command"] = recorded_check
         if recorded_check is not None and not run_check:
             report["checks"] = {
-                side: {
-                    "status": "skipped",
-                    "exit_code": None,
-                    "reason": "Review the recorded check command and pass --run-check to execute it.",
-                }
+                side: check_result(
+                    "skipped", reason="Review the recorded check command and pass --run-check to execute it.",
+                )
                 for side in report["checks"]
             }
         report["verification"] = verification_verdict(report, check_required=recorded_check is not None)
