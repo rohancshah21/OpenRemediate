@@ -150,3 +150,40 @@ class PinnedBehaviorTest(unittest.TestCase):
             source = ReviewSource(self.repo, self.sha)
             source.load(2, focused=True)
             self.assertFalse(source.probes)
+
+
+class BehaviorEvidenceTest(unittest.TestCase):
+    def test_parallel_return_needs_the_same_condition(self):
+        source = """class Runner:
+    def loop(self):
+        if not self.active: return
+        self.start()
+        self.step()
+    def wrap(self, fn):
+        def wrapped(value):
+            if not self.active:
+                return fn(value)
+            return self.run(value)
+        return wrapped
+    def run(self, value):
+        self.start()
+        self.step()
+"""
+        probe, = probes(source)
+        self.assertIn((8, 9), probe.ranges)
+        self.assertIn("Line 8", probe.observation)
+        model = Mock()
+        model.request_structured.return_value = {"verdict": "bug", "explanation": "The switch is bypassed."}
+        finding, = probe.review(model, {}, "self.start()")
+        self.assertEqual([c["start_line"] for c in finding["citations"]], [probe.line, 8])
+        other, = probes(source.replace("if not self.active:\n", "if self.active:\n"))
+        self.assertEqual(len(other.ranges), 2)
+        self.assertNotIn("Line 8", other.observation)
+
+    def test_range_comparison_requires_the_same_operand(self):
+        for expr in ("origin - (origin + step)", "(origin + step) - origin"):
+            probe, = probes(f"def advance(origin, step):\n    return {expr}")
+            self.assertEqual(probe.line, 2)
+            self.assertIn("origin + step", probe.observation)
+        for expr in ("origin - (other + step)", "origin - offset", "abs(step)", "load() - (load() + step)"):
+            self.assertFalse(probes(f"def advance(origin, step):\n    return {expr}"))

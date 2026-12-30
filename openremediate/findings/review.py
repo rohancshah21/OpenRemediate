@@ -7,15 +7,16 @@ from collections import OrderedDict, defaultdict, deque
 from itertools import islice
 from pathlib import Path, PurePosixPath
 
-from .behavior import BehaviorProbe
-from .context import ScanReport, bounded_text
-from .evidence import check_evidence
-from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
 from openremediate.repair.proposal import OllamaProvider
-from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from openremediate.repository import GitRepository
 from openremediate.scope import is_python_source, python_path
 
+from .behavior import BehaviorProbe
+from .context import ScanReport, bounded_text
+from .evidence import check_evidence
+from .related import Module, _first_line, _parse, excerpt_lines, module_names
+from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
+from .windows import branch_ranges, module_bindings
 
 MAX_MODULES_PER_BATCH = 4
 MAX_CHUNK_LINES = 100
@@ -342,7 +343,7 @@ class ReviewSource:
                     remaining.move_to_end(path)
                 else:
                     del remaining[path]
-                queue.extendleft(reversed(sorted(neighbors[path])))
+                queue.extendleft(sorted(neighbors[path], reverse=True))
             scheduled += len(batch)
             yield batch
 
@@ -388,15 +389,17 @@ class ReviewSource:
             if first <= len(lines):
                 yield path, first, len(lines)
 
-    def _coverage_chunk(self, scheduled):
-        best, best_score = None, (False, 0, 0)
+    def _coverage_chunk(self, scheduled, covered_paths, dependencies):
+        best, best_score = None, (False, False, 0, 0, 0)
         for path, first, last in self._uncovered_ranges(scheduled):
             for chunk in self.chunks(path, self.modules[path], first=first, last=last):
                 code_lines = sum(
                     not text.startswith("#")
                     for item in chunk.excerpts if (text := item["text"].strip())
                 )
-                score = (self.module_priority(path) < 2 and path.endswith(".py"), code_lines, len(chunk.excerpts))
+                bindings = sum(chunk.start <= line <= chunk.end for line in dependencies.get(path, ()))
+                score = (self.module_priority(path) < 2 and path.endswith(".py"),
+                         path not in covered_paths, bindings, code_lines, len(chunk.excerpts))
                 if code_lines and score > best_score:
                     best, best_score = chunk, score
         return best
@@ -405,11 +408,15 @@ class ReviewSource:
         """Prioritize bounded executable scope with explicit call-site behavior."""
         definitions = {}
         units = []
+        windows = []
+        documentation = set()
+        dependencies = {}
         for path, lines in self.modules.items():
             tree = _parse(lines)
             if tree is None:
                 continue
             module = Module(path, lines, tree)
+            dependencies[path] = module_bindings(tree)
             for node in ast.walk(tree):
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
@@ -425,6 +432,20 @@ class ReviewSource:
                             imports.extend(block)
                 chunk = ReviewChunk(path, excerpt_lines(lines, _first_line(node), node.end_lineno), imports)
                 if chunk.cost > MAX_CHUNK_BYTES // 2 or len(chunk.excerpts) > MAX_CHUNK_LINES:
+                    if ast.get_docstring(node, clean=False) is not None:
+                        doc = node.body[0]
+                        if doc.end_lineno > doc.lineno + 1:
+                            documentation.add((path, doc.lineno + 2, doc.end_lineno))
+                    ranges = branch_ranges(node)
+                    if not ranges:
+                        continue
+                    pieces = [ReviewChunk(path, excerpt_lines(lines, a, b), imports) for a, b in ranges]
+                    window = PackedReviewChunk(path, pieces)
+                    if window.cost <= MAX_CHUNK_BYTES // 2:
+                        refs = tuple(ref for ref in module.references(node, calls_only=True)
+                                     if ref[1] in window.by_line)
+                        visible = [n for n in nodes if getattr(n, "lineno", None) in window.by_line]
+                        windows.append((self._focused_priority(visible, refs), window, refs))
                     continue
                 references = tuple(module.references(node, calls_only=True))
                 units.append((self._focused_priority(nodes, references), chunk, references))
@@ -466,11 +487,17 @@ class ReviewSource:
             score, chunk, _ = item
             return self.module_priority(chunk.path) < 2, not chunk.path.endswith(".pyi"), score
 
-        for _, chunk, references in sorted(units, key=priority, reverse=True):
+        # Reserve a small share of the existing budget for long functions.
+        # Bound ordinary excerpts independently of the slots for behavior and coverage.
+        # A path, imports and supporting definitions all consume prompt space.
+        remaining_bytes = MAX_CHUNK_BYTES
+        ranked = sorted(windows, key=priority, reverse=True)
+        slots = min(len(ranked), limit // 4)
+        for _, chunk, references in ranked[:slots] + sorted(units, key=priority, reverse=True):
             if batches >= focus_limit:
                 break
-            key = (chunk.path, chunk.start, chunk.end)
-            if key in scheduled:
+            if any(path == chunk.path and start <= chunk.start and end >= chunk.end
+                   for path, start, end in scheduled):
                 continue
             batch = {chunk.path: chunk}
             size = chunk.cost
@@ -486,8 +513,6 @@ class ReviewSource:
                     continue
                 batch[helper.path] = helper
                 size += helper.cost
-            scheduled.update((item.path, item.start, item.end) for item in batch.values())
-            batches += 1
             if len(batch) > 1 and all(len(self.modules[path]) <= 20 for path in batch):
                 complete = {
                     path: ReviewChunk(path, excerpt_lines(self.modules[path], 1, len(self.modules[path])))
@@ -495,14 +520,28 @@ class ReviewSource:
                 }
                 if sum(item.cost for item in complete.values()) <= MAX_CHUNK_BYTES:
                     batch = complete
-                    scheduled.update((item.path, item.start, item.end) for item in batch.values())
+            cost = sum(len(json.dumps(item.prompt_payload(True), ensure_ascii=False).encode())
+                       for item in batch.values())
+            if cost > remaining_bytes:
+                continue
+            remaining_bytes -= cost
+            scheduled.update((item.path, span["start_line"], span["end_line"])
+                             for item in batch.values() for span in item.locations())
+            batches += 1
             yield batch
 
-        remaining = limit - batches if coverage_slots else 0
+        remaining = min(coverage_slots, limit - batches)
+        covered_paths = set()
+        bindings = {}
+        for path, items in dependencies.items():
+            spans = [(a, b) for file, a, b in scheduled if file == path]
+            bindings[path] = {line for line, use in items if any(a <= use <= b for a, b in spans)}
         for _ in range(remaining):
-            chunk = self._coverage_chunk(scheduled)
+            # Omitted documentation remains a gap, but does not consume a fallback slot.
+            chunk = self._coverage_chunk(scheduled | documentation, covered_paths, bindings)
             if chunk is None:
                 break
+            covered_paths.add(chunk.path)
             scheduled.add((chunk.path, chunk.start, chunk.end))
             yield {chunk.path: chunk}
 

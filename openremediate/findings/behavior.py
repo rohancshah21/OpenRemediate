@@ -65,6 +65,33 @@ def _string_fallback(node, dispatched):
                for stmt in node.orelse for call in ast.walk(stmt))
 
 
+def _parallel_return(siblings, test, peer):
+    """Find independent support for the same switch, including nested wrappers."""
+    for method in siblings:
+        if method is peer:
+            continue
+        for node in ast.walk(method):
+            if not isinstance(node, ast.If) or len(node.body) != 1:
+                continue
+            result = node.body[0]
+            if (isinstance(result, ast.Return) and isinstance(result.value, ast.Call)
+                    and result.end_lineno - node.lineno <= 3 and ast.dump(node.test) == ast.dump(test)):
+                return node.lineno, result.end_lineno
+    return None
+
+
+def _inverse_step(expr):
+    """Look for an intermediate that can exceed its domain before cancellation."""
+    if not isinstance(expr, ast.BinOp) or not isinstance(expr.op, ast.Sub):
+        return None
+    for outer, inner in ((expr.left, expr.right), (expr.right, expr.left)):
+        if (isinstance(outer, ast.Name) and isinstance(inner, ast.BinOp)
+                and isinstance(inner.op, ast.Add) and isinstance(inner.left, ast.Name)
+                and outer.id == inner.left.id and isinstance(inner.right, ast.Name)):
+            return outer.id, inner.right.id
+    return None
+
+
 @dataclass(frozen=True)
 class BehaviorProbe:
     path: str
@@ -72,6 +99,7 @@ class BehaviorProbe:
     title: str
     observation: str
     ranges: tuple[tuple[int, int], ...]
+    support: tuple[int, int] | None = None
 
     @classmethod
     def collect(cls, path, lines):
@@ -126,10 +154,16 @@ class BehaviorProbe:
                 continue
             ranges = ((fn.lineno, min(fn.end_lineno, first.lineno + 15)),
                       (peer.lineno, min(peer.end_lineno, peer.body[1].lineno + 6)))
+            support = _parallel_return(siblings, peer.body[0].test, peer)
+            detail = "Check whether the flag applies to both."
+            if support:
+                ranges += (support,)
+                detail = (f"Line {support[0]} independently uses the same condition to return a direct call. "
+                          "Compare call count and exception handling when the condition holds.")
+            trace = (f"{peer.name} returns early based on self.{flag} before self.{key[1]}(). "
+                     f"{fn.name} starts the operation unconditionally. {detail}")
             yield cls(path, first.lineno, f"Different entry conditions in {fn.name} and {peer.name}"[:160],
-                      f"{peer.name} has an early return controlled by self.{flag} before self.{key[1]}(). "
-                      f"{fn.name} starts the same operation unconditionally. Check whether the flag applies to both.",
-                      ranges)
+                      trace[:300], ranges, support)
 
     @classmethod
     def _function(cls, path, fn, peers):
@@ -141,6 +175,15 @@ class BehaviorProbe:
             if (isinstance(node, ast.Call) and _dotted(node.func) == ("isinstance",)
                     and node.args and isinstance(node.args[0], ast.Name)):
                 dispatched.add(node.args[0].id)
+            if isinstance(node, ast.Return) and (step := _inverse_step(node.value)):
+                base, change = step
+                observation = (f"The intermediate {base} + {change} must be representable before subtraction "
+                               f"can cancel {base}. Check a valid extreme input against the type's range. "
+                               "Abstain if the intermediate is unbounded or guarded.")
+                ranges = ((fn.lineno, min(fn.lineno + 7, fn.end_lineno)),
+                          (max(fn.lineno, node.lineno - 6), node.end_lineno))
+                yield cls(path, node.lineno, f"Intermediate range in {fn.name}"[:160], observation[:300], ranges)
+                return
             if not isinstance(node, (ast.If, ast.IfExp)):
                 continue
             terms = node.test.values if isinstance(node.test, ast.BoolOp) else [node.test]
@@ -188,8 +231,11 @@ class BehaviorProbe:
             raise ValueError("Invalid behavior review response.")
         if response["verdict"] == "abstain":
             return []
+        locations = [(self.line, self.line)]
+        if self.support:
+            locations.append(self.support)
         return [{
             "title": self.title, "explanation": response["explanation"], "assumptions": [self.observation],
             "confidence": "medium", "scanner_fingerprint": None,
-            "citations": [{"path": self.path, "start_line": self.line, "end_line": self.line}],
+            "citations": [{"path": self.path, "start_line": a, "end_line": b} for a, b in locations],
         }]
