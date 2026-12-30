@@ -5,17 +5,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from openremediate.repair.bundle import ValidationBundle
+from openremediate.analysis.rescan import SCAN_ERRORS
+from openremediate.analysis.scanner import SemgrepScanner
+from openremediate.analysis.source_profile import PUBLIC_PROFILE
 from openremediate.findings.context import ContextBuilder, ScanReport, bounded_text
 from openremediate.findings.issue_location import IssueLocator, issue_description
 from openremediate.findings.review import PythonReview
-from openremediate.repair.proposal import OllamaProvider, ProposalGenerator, SavedProposal
-from openremediate.repository import GitRepository
-from openremediate.analysis.rescan import SCAN_ERRORS
-from openremediate.analysis.scanner import SemgrepScanner
-from openremediate.scope import is_python_source, python_path
-from openremediate.analysis.source_profile import PUBLIC_PROFILE
+from openremediate.repair.bundle import ValidationBundle
+from openremediate.repair.proposal import (
+    OllamaProvider,
+    ProposalGenerator,
+    SavedProposal,
+)
 from openremediate.repair.validation import ValidationService
+from openremediate.repository import GitRepository
+from openremediate.scope import is_python_source, python_path
 
 
 class PublicGitSource:
@@ -153,7 +157,10 @@ class PublicIssueRun:
         parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
         parser.add_argument("--allow-file", action="append", default=[], help="Approve an additional Python file in the context")
         parser.add_argument("--output-dir", required=True, type=Path, help="New directory for saved artifacts")
-        parser.add_argument("--check", nargs=argparse.REMAINDER, help="Trusted behavior check executable and arguments")
+        parser.add_argument(
+            "--check", nargs=argparse.REMAINDER,
+            help="Trusted behavior check. A failed single-file repair may retry once and rerun this check.",
+        )
 
     @staticmethod
     def _select_source(args):
@@ -206,6 +213,25 @@ class PublicIssueRun:
             raise ValueError("Scan report has no requested Git ref.")
         return recorded["ref"]
 
+    @staticmethod
+    def _retry_feedback(record, report):
+        """Only retry a reproducible check failure. Never forward logs or check commands."""
+        if record.get("retry") or record.get("additional_paths") or not report["check_command"]:
+            return None
+        checks = report["checks"]
+        if any(checks[side]["status"] != "failed" or checks[side]["exit_code"] != 1
+               for side in ("base", "patched")):
+            return None
+        stderr = checks["patched"].get("stderr", "")
+        kinds = ("TypeError", "ValueError", "OverflowError", "AssertionError", "NameError", "AttributeError")
+        kind = next((k for k in kinds if any(line.startswith(k + ":") or line == k
+                                             for line in stderr.splitlines())), None)
+        reason = "The approved behavior check failed before and after the change."
+        if kind:
+            reason += f" The patched version raised {kind}."
+        added = [row[1:] for row in record["diff"].splitlines()[2:] if row.startswith("+")]
+        return {"reason": reason, "previous": "\n".join(added)[:500]}
+
     def run(self, args):
         if args.check == []:
             raise ValueError("--check requires an executable and optional arguments.")
@@ -238,7 +264,8 @@ class PublicIssueRun:
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             context_path = workspace / "context.json"
             context_path.write_text(json.dumps(context, ensure_ascii=False), encoding="utf-8")
-            record = generator.generate(context_path, args.allow_file)
+            source_lines = ContextBuilder._committed_lines(repository, revision, context["finding"]["path"])
+            record = generator.generate(context_path, args.allow_file, source_lines=source_lines)
             record["source"] = {"url": source.url, "ref": requested_ref}
             if args.issue is not None:
                 record["source"]["issue_url"] = args.issue
@@ -253,7 +280,29 @@ class PublicIssueRun:
             if record["manual_review"] is not None:
                 return {**report, "status": "manual_review", "reason": record["manual_review"]}, 0
 
-            validation, code = ValidationService(repository.path).validate(proposal, args.check)
+            validator = ValidationService(repository.path)
+            validation, code = validator.validate(proposal, args.check)
+            feedback = self._retry_feedback(record, validation)
+            if feedback:
+                first = output / "first-attempt.json"
+                ValidationBundle.from_validation(proposal, validation).write(first)
+                report["first_attempt"] = str(first)
+                try:
+                    revised = generator.generate(context_path, source_lines=source_lines, feedback=feedback)
+                except ValueError as error:
+                    report["retry_error"] = str(error)
+                else:
+                    for key in ("source", "location"):
+                        if key in record:
+                            revised[key] = record[key]
+                    if revised["manual_review"]:
+                        report["retry_manual_review"] = revised["manual_review"]
+                    elif revised["diff"] == record["diff"]:
+                        report["retry_error"] = "Model repeated the unsuccessful edit."
+                    else:
+                        proposal = SavedProposal(revised)
+                        validation, code = validator.validate(proposal, args.check)
+                        proposal_path.write_text(json.dumps(revised, indent=2) + "\n", encoding="utf-8")
             bundle_path = output / "validation-bundle.json"
             ValidationBundle.from_validation(proposal, validation).write(bundle_path)
             return {

@@ -6,9 +6,17 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 from openremediate.findings.context import MAX_EXCERPT_LINES, bounded_text
+from openremediate.findings.related import (
+    MAX_LINE_CHARS,
+    MAX_RELATED_BYTES,
+    MAX_RELATED_EXCERPTS,
+    MAX_RELATED_LINES,
+    RELATIONSHIPS,
+    related_size,
+)
 from openremediate.scope import python_path
-from openremediate.findings.related import MAX_LINE_CHARS, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, related_size, RELATIONSHIPS
 
+from .grounding import MAX_HINT_CHARS, ExpressionEdit, check_edit
 
 MAX_CONTEXT_BYTES = 128 * 1024
 MAX_PROPOSAL_BYTES = 128 * 1024
@@ -84,6 +92,8 @@ class OllamaProvider:
                 **({"truncated": True} if block["truncated"] else {}),
             }
             for block in context["related_excerpts"]
+            if any(not line["truncated"] and line["text"].strip()
+                   and not line["text"].lstrip().startswith("#") for line in block["excerpts"])
         ]
         payload["prefix"] = source(line for line in lines if line["line"] < start)
         payload["target"] = {
@@ -91,7 +101,24 @@ class OllamaProvider:
             "lines": [line["text"] for line in lines if start <= line["line"] <= end],
         }
         payload["suffix"] = source(line for line in lines if line["line"] > end)
+        specialized = ExpressionEdit.select(payload)
+        if specialized:
+            payload["related_excerpts"] = [
+                item for item in payload["related_excerpts"] if item["role"] in {"enclosing", "citation"}
+            ]
+            return specialized.request(self, payload)
         instructions = LINE_EDIT_INSTRUCTIONS.replace("{scope}", "target using the prefix and suffix for context")
+        if "repair_hints" in payload:
+            instructions += (
+                "\nUse the target's local names and annotated types. Examples may use different names. "
+                "Avoid a failing intermediate expression entirely. For a new guard preserve the original "
+                "operation on the normal path. Put each source line in a separate array item."
+            )
+        if "failed_attempt" in payload:
+            instructions += (
+                "\nThe previous edit failed. Correct it using the original target, taking account of "
+                "failed_attempt. Do not repeat the failed edit. Use manual_review if unsure."
+            )
         return self.request_structured(payload, instructions, LINE_EDIT_PROPERTIES, compact_json=True)
 
     def request_structured(self, context, instructions, properties, *, compact_json=False):
@@ -122,7 +149,7 @@ class OllamaProvider:
 
     def require_local_model(self):
         details = self._post("/api/show", {"model": self.model})
-        if not isinstance(details, dict):
+        if not isinstance(details, dict) or not details:
             raise ValueError("Ollama did not supply model metadata for local review.")
         if details.get("remote_host") or details.get("remote_model"):
             raise ValueError("Review requires a locally installed Ollama model.")
@@ -406,6 +433,8 @@ class ProposalGenerator:
             raise ValueError("Excerpt must include the first line of the finding.")
         metadata = record.get("analyzer_finding") or record.get("scan_finding") or {}
         return revision, path, {
+            **({"repair_hints": bounded_text(record["repair_hints"], "Repair hints", MAX_HINT_CHARS)}
+               if "repair_hints" in record else {}),
             "path": path,
             "start_line": start,
             "end_line": end,
@@ -418,8 +447,10 @@ class ProposalGenerator:
             ),
         }, record
 
-    def generate(self, context_path, allow_files=()):
+    def generate(self, context_path, allow_files=(), *, source_lines=None, feedback=None):
         revision, path, context, record = self._load_context(context_path)
+        if feedback:
+            context["failed_attempt"] = feedback
         origin = record["finding"].get("origin")
         analyzer_finding = record.get("analyzer_finding")
         paths = approved_paths(path, allow_files)
@@ -465,8 +496,26 @@ class ProposalGenerator:
                 diff = self._multi_edit(suggested, evidence, paths)
             else:
                 excerpts = context["excerpts"]
+                if isinstance(suggested, dict) and isinstance(suggested.get("lines"), list):
+                    # A local model may put several physical lines in one JSON item.
+                    # Split before enforcing the same line count, lengths and scope.
+                    parts = suggested["lines"]
+                    if any(isinstance(part, str) and "\n" in part for part in parts):
+                        suggested = {**suggested, "lines": [
+                            line for part in parts for line in (part.split("\n") if isinstance(part, str) else [part])
+                        ]}
                 patch = UnifiedDiff.from_replacement(path, suggested, excerpts)
                 patch.validate(excerpts)
+                if source_lines is not None:
+                    problem = check_edit(source_lines, 1, suggested)
+                else:
+                    problem = self._check_fragment(context, suggested)
+                if problem:
+                    if feedback:
+                        raise ValueError(problem)
+                    return self.generate(context_path, allow_files, source_lines=source_lines, feedback={
+                        "reason": problem, "previous": "\n".join(suggested["lines"])[:500],
+                    })
                 diff = patch.text
         else:
             bounded_text(reason, "Manual review reason", 500)
@@ -474,6 +523,7 @@ class ProposalGenerator:
             "schema_version": 1,
             "base_commit": revision,
             "finding_origin": origin,
+            **({"retry": feedback} if feedback else {}),
             **({"additional_paths": list(paths[1:])} if len(paths) > 1 else {}),
             **({"review_finding": record["review_finding"]} if "review_finding" in record else {}),
             "scan_finding": record.get("scan_finding"),
@@ -485,6 +535,15 @@ class ProposalGenerator:
             "diff": diff,
             "manual_review": reason,
         }
+
+    @staticmethod
+    def _check_fragment(context, edit):
+        for block in context["related_excerpts"]:
+            if (block["relationship"] == "enclosing" and block["path"] == context["path"]
+                    and not block["truncated"] and not any(row["truncated"] for row in block["excerpts"])):
+                return check_edit([row["text"] for row in block["excerpts"]], block["start_line"], edit,
+                                  fragment=True)
+        return None
 
     @staticmethod
     def _multi_edit(edits, evidence, paths):

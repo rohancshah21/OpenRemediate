@@ -5,11 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from openremediate.findings.issue_location import IssueLocator
-from openremediate.repository import GitRepository
-
 from test_proposal import FIXTURE, invoke
 
+from openremediate.findings.issue_location import IssueLocator
+from openremediate.repository import GitRepository
 
 PUBLIC_URL = "https://github.com/fixtures/greeting.git"
 ISSUE_URL = "https://github.com/fixtures/greeting/issues/42"
@@ -252,6 +251,29 @@ class PublicIssueTest(unittest.TestCase):
         self.assertEqual(result["validation"]["checks"]["base"]["status"], "failed")
         self.assertEqual(result["validation"]["checks"]["patched"]["status"], "passed")
         self.assertEqual(result["validation"]["verification"]["status"], "verified")
+
+    def test_failed_check_retries_once_and_preserves_initial_bundle(self):
+        def answer(word):
+            return {"rationale": "Update.", "manual_review": None,
+                    "replacement": {"start_line": 1, "end_line": 1, "lines": [f"greeting = {word!r}"]}}
+
+        with self.local_transport(), patch("openremediate.repair.proposal.OllamaProvider.request",
+                                           side_effect=[answer("Wrong"), answer("Welcome!")]) as model:
+            code, output, error = invoke(
+                "from-url", PUBLIC_URL, "--file", "greeting.py", "--start-line", "1", "--end-line", "1",
+                "--description", "Change greeting.", "--model", "fixture", "--provider", "ollama",
+                "--output-dir", str(self.output), "--check", "python3", "-c",
+                "from greeting import greeting; assert greeting == 'Welcome!', 'private diagnostic'",
+            )
+        self.assertEqual(code, 0, error)
+        self.assertEqual(model.call_count, 2)
+        self.assertNotIn("private diagnostic", str(model.call_args))
+        result = json.loads(output)
+        first = json.loads(Path(result["first_attempt"]).read_text())
+        self.assertEqual(first["validation"]["checks"]["patched"]["status"], "failed")
+        self.assertEqual(result["validation"]["checks"]["patched"]["status"], "passed")
+        self.assertNotEqual(first["diff_sha256"], result["validation"]["diff_sha256"])
+        self.assertEqual(json.loads(Path(result["proposal"]).read_text())["source"]["url"], PUBLIC_URL)
 
     def test_manual_review_is_saved_at_default_head(self):
         reason = "Confirm the intended greeting with the contributor."

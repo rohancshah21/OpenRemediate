@@ -2,11 +2,19 @@ import json
 import re
 from pathlib import Path
 
-from .related import CommittedRelatedContext, excerpt_lines, MAX_RELATED_BYTES, MAX_RELATED_EXCERPTS, MAX_RELATED_LINES, related_size
+from openremediate.repair.grounding import repair_hints
 from openremediate.repository import GitRepository
-from .sarif import SarifReport
 from openremediate.scope import python_path
 
+from .related import (
+    MAX_RELATED_BYTES,
+    MAX_RELATED_EXCERPTS,
+    MAX_RELATED_LINES,
+    CommittedRelatedContext,
+    excerpt_lines,
+    related_size,
+)
+from .sarif import SarifReport
 
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_BYTES = 1024 * 1024
@@ -283,7 +291,9 @@ class ContextBuilder:
                         and related_size(candidate) <= MAX_RELATED_BYTES):
                     combined.append(block)
             related = combined
+        hints = repair_hints(lines, start, end)
         return {
+            **({"repair_hints": hints} if hints else {}),
             "schema_version": 1,
             "revision": revision,
             "finding": {**finding, "path": path},
