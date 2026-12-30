@@ -1,20 +1,20 @@
 import hashlib
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_proposal import DIFF, FIXTURE, invoke
-
+from cli_support import DIFF, FIXTURE, commit_files, git, init_fixture, invoke
 
 CHECK = (
     sys.executable, "-c",
-    "from pathlib import Path; import sys; "
-    "source = Path('greeting.py').read_text(); print(source, end=''); "
-    "sys.exit(0 if \"'Welcome!'\" in source else 1)",
+    (
+        "from pathlib import Path; import sys; "
+        "source = Path('greeting.py').read_text(); print(source, end=''); "
+        "sys.exit(0 if \"'Welcome!'\" in source else 1)"
+    ),
 )
 
 
@@ -27,17 +27,8 @@ class ValidationTest(unittest.TestCase):
         self.checkout.mkdir()
         self.source = self.checkout / "greeting.py"
         self.source.write_bytes(FIXTURE.read_bytes())
-        self.git("init", "-q")
-        self.git("add", "greeting.py")
-        self.git(
-            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "Fixture",
-        )
-        self.revision = self.git("rev-parse", "HEAD").strip()
+        self.revision = init_fixture(self.checkout, "greeting.py")
         self.proposal = parent / "proposal.json"
-
-    def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.checkout, text=True)
 
     def validate(self, diff=DIFF, check=None, **metadata):
         self.proposal.write_text(json.dumps({
@@ -45,14 +36,14 @@ class ValidationTest(unittest.TestCase):
             "path": "greeting.py", "diff": diff, **metadata,
         }))
         args = ("--check", *check) if check is not None else ()
-        before = (self.git("status", "--porcelain"), self.source.read_bytes())
+        before = (git(self.checkout, "status", "--porcelain"), self.source.read_bytes())
         with patch(
             "openremediate.repair.proposal.HTTPConnection",
             side_effect=AssertionError("Validation must work with Ollama unavailable."),
         ):
             code, stdout, stderr = invoke("validate", str(self.checkout), str(self.proposal), *args)
         self.assertEqual(stderr, "")
-        self.assertEqual((self.git("status", "--porcelain"), self.source.read_bytes()), before)
+        self.assertEqual((git(self.checkout, "status", "--porcelain"), self.source.read_bytes()), before)
         report = json.loads(stdout)
         self.assertEqual(report["base_commit"], self.revision)
         self.assertEqual(report["diff_sha256"], hashlib.sha256(diff.encode()).hexdigest())
@@ -60,11 +51,7 @@ class ValidationTest(unittest.TestCase):
 
     def test_replays_at_the_recorded_commit(self):
         self.source.write_text("greeting = 'newer commit'\n")
-        self.git("add", "greeting.py")
-        self.git(
-            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "Newer commit",
-        )
+        commit_files(self.checkout, "Newer commit", "greeting.py")
         self.source.write_text("greeting = 'uncommitted edit'\n")
         code, report = self.validate(check=CHECK)
         self.assertEqual(code, 0)

@@ -1,13 +1,12 @@
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_proposal import invoke
+from cli_support import git, init_fixture, invoke
 
 
 class MultiFileRepairTest(unittest.TestCase):
@@ -17,15 +16,10 @@ class MultiFileRepairTest(unittest.TestCase):
             checkout = root / "checkout"
             shutil.copytree(Path(__file__).parent / "fixtures/review_tenant", checkout)
 
-            def git(*args):
-                return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
-
-            git("init", "-q")
-            git("add", ".")
-            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+            revision = init_fixture(checkout, ".")
             review = root / "review.json"
             review.write_text(json.dumps({
-                "schema_version": 1, "revision": git("rev-parse", "HEAD"),
+                "schema_version": 1, "revision": revision,
                 "findings": [{"sources": [{"kind": "ollama", "model": "fixture", "candidate": {
                     "explanation": "Use the document tenant in the authorization comparison.",
                     "citations": [
@@ -79,7 +73,7 @@ class MultiFileRepairTest(unittest.TestCase):
             self.assertEqual(checked["checks"]["base"]["status"], "failed")
             self.assertEqual(checked["verification"]["status"], "verified")
             recipient = root / "recipient"
-            git("clone", "-q", str(checkout), str(recipient))
+            git(checkout, "clone", "-q", str(checkout), str(recipient))
             code, output, error = invoke("replay", str(recipient), str(bundle))
             self.assertEqual(code, 0, error)
             self.assertEqual(json.loads(output)["verification"]["status"], "unverified")

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from test_proposal import invoke
+from cli_support import invoke
 
 from openremediate.findings.behavior import BehaviorProbe
 from openremediate.findings.context import ContextBuilder

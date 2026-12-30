@@ -1,15 +1,13 @@
 import json
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cli_support import commit_files, git, init_fixture, invoke
+
 from openremediate.findings.review import MAX_CHUNK_BYTES, ReviewSource
-
-from test_proposal import invoke
-
 
 FIXTURE = Path(__file__).with_name("fixtures") / "review_tenant"
 FINGERPRINT = "a" * 64
@@ -36,17 +34,11 @@ class ReviewTest(unittest.TestCase):
         self.root = Path(workspace.name)
         self.checkout = self.root / "fixture"
         shutil.copytree(FIXTURE, self.checkout)
-        self.git("init", "-q")
-        self.git("add", "documents.py", "policy.py")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
-        self.revision = self.git("rev-parse", "HEAD")
+        self.revision = init_fixture(self.checkout, "documents.py", "policy.py")
         self.scan = self.root / "scan.json"
         local = patch("openremediate.repair.proposal.OllamaProvider._post", return_value={"model_info": {"family": "fixture"}})
         self.ollama = local.start()
         self.addCleanup(local.stop)
-
-    def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.checkout, text=True).strip()
 
     def review(self, *args):
         code, output, error = invoke("review", str(self.checkout), "--model", "fixture-model", *args)
@@ -65,13 +57,13 @@ class ReviewTest(unittest.TestCase):
     def test_review_reads_pinned_imports_and_merges_overlapping_sources(self):
         self.scan_report()
         (self.checkout / "documents.py").write_text("raise RuntimeError('working tree only')\n")
-        status = self.git("status", "--porcelain")
+        status = git(self.checkout, "status", "--porcelain").strip()
         with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={
             "candidates": [candidate(fingerprint=FINGERPRINT)],
         }) as model:
             code, report, error = self.review("--report", str(self.scan))
         self.assertEqual(code, 0, error)
-        self.assertEqual(self.git("status", "--porcelain"), status)
+        self.assertEqual(git(self.checkout, "status", "--porcelain").strip(), status)
         self.assertEqual(report["revision"], self.revision)
         self.assertEqual(
             {(item["path"], item["batch"]) for item in report["reviewed_modules"]},
@@ -117,9 +109,7 @@ class ReviewTest(unittest.TestCase):
     def test_focused_review_covers_module_level_calls(self):
         path = self.checkout / "bootstrap.py"
         path.write_text("import ssl\n\ncontext = ssl._create_unverified_context()\n")
-        self.git("add", path.name)
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "Add module-level configuration")
+        commit_files(self.checkout, "Add module-level configuration", path.name)
         with patch("openremediate.findings.review.OllamaProvider.request_structured",
                    return_value={"candidates": []}) as model:
             code, report, error = self.review("--focused-context", "--max-modules", "1")
@@ -154,9 +144,7 @@ class ReviewTest(unittest.TestCase):
     def test_bad_citation_preserves_other_candidates_and_later_batches(self):
         path = self.checkout / "later.py"
         path.write_text("# Source\n" * 125)
-        self.git("add", path.name)
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "Add a later batch")
+        commit_files(self.checkout, "Add a later batch", path.name)
         first = {"candidates": [candidate(path="outside.py"), candidate()]}
         with patch("openremediate.findings.review.OllamaProvider.request_structured",
                    side_effect=[first, {"candidates": []}]) as model:
@@ -201,9 +189,7 @@ class ReviewTest(unittest.TestCase):
             file = self.checkout / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("value = True\n")
-        self.git("add", *paths)
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "Add production and support modules")
+        commit_files(self.checkout, "Add production and support modules", *paths)
 
         with patch("openremediate.findings.review.OllamaProvider.request_structured",
                    return_value={"candidates": []}):
@@ -220,8 +206,7 @@ class ReviewTest(unittest.TestCase):
         lines = ["# filler"] * 190
         lines[94] = "flag = False"
         (self.checkout / path).write_text("\n".join(lines) + "\n")
-        self.git("add", path)
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Large source")
+        commit_files(self.checkout, "Large source", path)
 
         def review_batch(request, *_):
             report = candidate(path=path, start=95)
@@ -304,8 +289,7 @@ class ReviewTest(unittest.TestCase):
     def test_review_batches_imported_implementation_with_its_caller_when_a_stub_exists(self):
         for name in ("m.py", "n.py", "o.py", "policy.pyi"):
             (self.checkout / name).write_text("def can_read_document(a: str, b: str) -> bool: ...\n")
-        self.git("add", ".")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add stub")
+        commit_files(self.checkout, "Add stub", ".")
         with patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={"candidates": []}):
             code, report, error = self.review()
         self.assertEqual(code, 0, error)

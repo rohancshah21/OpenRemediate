@@ -1,29 +1,12 @@
 import io
 import json
 import subprocess
-import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from openremediate.cli import main
-
-
-FIXTURE = Path(__file__).with_name("fixtures") / "greeting.py"
-DIFF = (
-    "--- a/greeting.py\n+++ b/greeting.py\n@@ -1 +1 @@\n"
-    "-greeting = 'hello'\n"
-    "+greeting = 'Welcome!'\n"
-)
-
-
-def invoke(*args):
-    stdout, stderr = io.StringIO(), io.StringIO()
-    with patch.object(sys, "argv", ["openremediate", *args]), redirect_stdout(stdout), redirect_stderr(stderr):
-        code = main()
-    return code, stdout.getvalue(), stderr.getvalue()
+from cli_support import DIFF, FIXTURE, commit_files, git, init_fixture, invoke
 
 
 class ProposalTest(unittest.TestCase):
@@ -33,12 +16,7 @@ class ProposalTest(unittest.TestCase):
         repo = Path(folder.name)
         self.source = repo / "greeting.py"
         self.source.write_bytes(FIXTURE.read_bytes())
-        for args in (
-            ("init", "-q"),
-            ("add", "greeting.py"),
-            ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"),
-        ):
-            subprocess.run(["git", *args], cwd=repo, check=True)
+        init_fixture(repo, "greeting.py")
         code, output, error = invoke(
             "context", str(repo), "--file", "greeting.py",
             "--start-line", "1", "--end-line", "1",
@@ -87,15 +65,10 @@ class ProposalTest(unittest.TestCase):
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(code)
 
-        def git(*args):
-            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
-
-        git("add", "--", *fixture)
-        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Python fixture")
-        revision = git("rev-parse", "HEAD")
+        commit_files(repo, "Python fixture", *fixture)
+        revision = git(repo, "rev-parse", "HEAD").strip()
         (repo / caller).write_text("def connect():\n    return 'new commit'\n")
-        git("add", caller)
-        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Change caller")
+        commit_files(repo, "Change caller", caller)
         (repo / helper).write_text("def available():\n    return False  # Working tree only\n")
 
         report = repo / "scan.json"

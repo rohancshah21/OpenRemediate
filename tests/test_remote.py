@@ -1,11 +1,10 @@
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from test_proposal import FIXTURE, invoke
+from cli_support import FIXTURE, commit_files, git, invoke
 
 from openremediate.findings.issue_location import IssueLocator
 from openremediate.repository import GitRepository
@@ -21,26 +20,19 @@ class PublicIssueTest(unittest.TestCase):
         self.workspace = Path(folder.name)
         self.source = self.workspace / "upstream"
         self.source.mkdir()
-        self.git("init", "-q")
+        git(self.source, "init", "-q")
         greeting = self.source / "greeting.py"
         greeting.write_bytes(FIXTURE.read_bytes())
         self.commit("Original greeting")
-        self.original = self.git("rev-parse", "HEAD").strip()
-        self.git("tag", "original")
+        self.original = git(self.source, "rev-parse", "HEAD").strip()
+        git(self.source, "tag", "original")
         greeting.write_text("greeting = 'newer commit'\n")
         self.commit("Newer greeting")
-        self.head = self.git("rev-parse", "HEAD").strip()
+        self.head = git(self.source, "rev-parse", "HEAD").strip()
         self.output = self.workspace / "artifacts"
 
-    def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.source, text=True)
-
     def commit(self, message):
-        self.git("add", "greeting.py")
-        self.git(
-            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", message,
-        )
+        commit_files(self.source, message, "greeting.py")
 
     def local_transport(self):
         run_git = GitRepository.run
@@ -85,7 +77,7 @@ class PublicIssueTest(unittest.TestCase):
         self.assertEqual(bundle["base_commit"], self.original)
         self.assertEqual(bundle["validation"]["patch_application"]["status"], "applied")
         recipient = self.workspace / "recipient"
-        self.git("clone", "-q", str(self.source), str(recipient))
+        git(self.source, "clone", "-q", str(self.source), str(recipient))
         with patch("openremediate.repair.proposal.OllamaProvider.request", side_effect=AssertionError("Replay called Ollama")):
             code, replay, error = invoke("replay", str(recipient), report["bundle"])
         self.assertEqual(code, 0, error)
@@ -149,10 +141,10 @@ class PublicIssueTest(unittest.TestCase):
             '    """\n    return value.strip()\n'
         )
         (self.source / "test_convert.py").write_text("assert normalize_value('ok') == 'ok'\n")
-        self.git("add", "convert.py", "test_convert.py")
+        git(self.source, "add", "convert.py", "test_convert.py")
         self.commit("Add large module and test")
         source.write_text("# working tree only\n")
-        locator = IssueLocator(GitRepository(self.source), self.git("rev-parse", "HEAD").strip(), None)
+        locator = IssueLocator(GitRepository(self.source), git(self.source, "rev-parse", "HEAD").strip(), None)
         excerpts = locator.excerpts("normalize_value drops whitespace")
         self.assertEqual(excerpts[0]["path"], "convert.py")
         self.assertIn({"line": 7045, "text": "    return value.strip()"}, excerpts[0]["lines"])
@@ -160,10 +152,10 @@ class PublicIssueTest(unittest.TestCase):
 
     def test_issue_search_respects_byte_budget_and_handles_unparseable_source(self):
         (self.source / "convert.py").write_text("normalize_value(\n")
-        self.git("add", "convert.py")
+        git(self.source, "add", "convert.py")
         self.commit("Partial syntax")
         repo = GitRepository(self.source)
-        locator = IssueLocator(repo, self.git("rev-parse", "HEAD").strip(), None)
+        locator = IssueLocator(repo, git(self.source, "rev-parse", "HEAD").strip(), None)
         with patch("openremediate.findings.issue_location.MAX_SEARCH_BYTES", 17):
             matches = locator.excerpts("normalize_value in convert.py")
         self.assertEqual([block["path"] for block in matches], ["convert.py"])
@@ -174,7 +166,7 @@ class PublicIssueTest(unittest.TestCase):
         (self.source / "greeting.py").write_text("def greet():\n\n    return 'hello'\n")
         self.commit("Add greeting function")
         provider = Mock()
-        locator = IssueLocator(GitRepository(self.source), self.git("rev-parse", "HEAD").strip(), provider)
+        locator = IssueLocator(GitRepository(self.source), git(self.source, "rev-parse", "HEAD").strip(), provider)
         location = {"excerpt": 1, "start_line": 2, "end_line": 3}
         provider.request_structured.return_value = {"location": location}
         with self.assertRaisesRegex(ValueError, "outside the retrieved"):
@@ -342,11 +334,9 @@ class PublicIssueTest(unittest.TestCase):
             self.assertEqual(report["scanner"]["status"], "failed")
             self.assertIn("fixture failure", report["scanner"]["diagnostic"])
 
-            self.git("rm", "greeting.py")
+            git(self.source, "rm", "greeting.py")
             (self.source / "main.rs").write_text("fn main() {}\n")
-            self.git("add", "main.rs")
-            self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                     "commit", "-qm", "Rust only")
+            commit_files(self.source, "Rust only", "main.rs")
             code, output, error = invoke("scan-url", PUBLIC_URL)
             self.assertEqual(code, 0, error)
             report = json.loads(output)

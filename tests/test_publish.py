@@ -5,14 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cli_support import DIFF, FIXTURE, invoke
+
 from openremediate.repair.bundle import ValidationBundle
 from openremediate.repair.proposal import SavedProposal
-from openremediate.workflows.publish import BundlePublisher, GitHub, GitHubError
-from openremediate.repository import GitRepository
 from openremediate.repair.validation import ValidationService
-
-from test_proposal import DIFF, FIXTURE, invoke
-
+from openremediate.repository import GitRepository
+from openremediate.workflows.publish import BundlePublisher, GitHub, GitHubError
 
 TARGET = "upstream/greeting"
 FORK = "contributor/greeting"

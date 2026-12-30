@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_proposal import invoke
+from cli_support import init_fixture, invoke
 
 
 class SarifTest(unittest.TestCase):
@@ -19,15 +19,7 @@ class SarifTest(unittest.TestCase):
         self.source = self.repo / "greeting.py"
         self.original_source = 'import math\n\nmessage = "hello"\nprint(message)\n'
         self.source.write_text(self.original_source)
-        for args in (
-            ("init", "-q"),
-            ("add", "greeting.py"),
-            ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"),
-        ):
-            subprocess.run(["git", *args], cwd=self.repo, check=True)
-        self.revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=self.repo, text=True,
-        ).strip()
+        self.revision = init_fixture(self.repo, "greeting.py")
         self.report = self.root / "fixture-analyzer.sarif"
         self.result = {
             "ruleId": "F401",
