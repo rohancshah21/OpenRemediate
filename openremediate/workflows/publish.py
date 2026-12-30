@@ -13,15 +13,13 @@ from openremediate.repair.bundle import ValidationBundle
 from openremediate.repair.proposal import proposal_path
 from openremediate.repository import GitRepository
 
-
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GITHUB_URL = "https://github.com"
 
 
 def repository_name(value):
-    if not isinstance(value, str) or not REPO_NAME.fullmatch(value):
-        raise ValueError("Expected a GitHub repository in OWNER/REPO format.")
-    if any(part in {".", ".."} for part in value.split("/")):
+    if (not isinstance(value, str) or not REPO_NAME.fullmatch(value)
+            or any(part in {".", ".."} for part in value.split("/"))):
         raise ValueError("Expected a GitHub repository in OWNER/REPO format.")
     return value
 
@@ -63,7 +61,7 @@ class GitHub:
         try:
             result = subprocess.run(
                 command, input=json.dumps(payload) if payload is not None else None,
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=60, check=False,
             )
         except FileNotFoundError as error:
             raise ValueError("Publishing requires GitHub CLI on PATH. Install gh and run gh auth login.") from error
@@ -208,6 +206,9 @@ class BundlePublisher:
                 raise ValueError("Invalid status in saved validation report.")
             return value
 
+        def literal(value, *, ensure_ascii=True):
+            return json.dumps(value, ensure_ascii=ensure_ascii).replace("`", "\\u0060")
+
         scanner = validation["scanner"]
         lines = [
             "Proposed by OpenRemediate.", "", "### Recorded validation evidence", "",
@@ -222,8 +223,6 @@ class BundlePublisher:
                 lines.append(f"- Scanner finding ({position}) `{status(scanner[position])}`")
         profile = scanner.get("source_profile")
         if profile:
-            def literal(value):
-                return json.dumps(value).replace("`", "\\u0060")
             lines.extend([
                 f"- Source scanner version `{literal(profile['scanner_version'])}`",
                 f"- Upstream ruleset `{literal(profile['name'])}`",
@@ -232,7 +231,7 @@ class BundlePublisher:
             if scanner["new_findings"] is not None:
                 lines.append(f"- New findings in the checked scope: {len(scanner['new_findings'])}")
         if validation.get("check_command"):
-            command = json.dumps(validation["check_command"]).replace("`", "\\u0060")
+            command = literal(validation["check_command"])
             lines.extend(["", "Recorded replay command arguments", "", "```json", command, "```", ""])
         verification = bundle.recorded_verification
         label = "Analyzer" if "imported_analyzer" in scanner else "Semgrep"
@@ -243,10 +242,7 @@ class BundlePublisher:
         lines.append(f"- {label} verification `{status(verification)}`")
         if verification["reasons"]:
             lines.extend(("", "```text"))
-            lines.extend(
-                json.dumps(reason, ensure_ascii=False).replace("`", "\\u0060")
-                for reason in verification["reasons"]
-            )
+            lines.extend(literal(reason, ensure_ascii=False) for reason in verification["reasons"])
             lines.append("```")
         return "\n".join([*lines, "", marker])
 

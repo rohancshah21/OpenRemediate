@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -232,6 +233,30 @@ class PublicIssueRun:
         added = [row[1:] for row in record["diff"].splitlines()[2:] if row.startswith("+")]
         return {"reason": reason, "previous": "\n".join(added)[:500]}
 
+    @staticmethod
+    def _retry_proposal(generate, feedback, record, report):
+        """Keep the first proposal unless the retry produces a different patch."""
+        try:
+            revised = generate(feedback=feedback)
+        except ValueError as error:
+            report["retry_error"] = str(error)
+            return None
+
+        if revised["manual_review"]:
+            report["retry_manual_review"] = revised["manual_review"]
+            return None
+        if revised["diff"] == record["diff"]:
+            report["retry_error"] = "Model repeated the unsuccessful edit."
+            return None
+        for key in ("source", "location"):
+            if key in record:
+                revised[key] = record[key]
+        return SavedProposal(revised)
+
+    @staticmethod
+    def _write_proposal(path, proposal):
+        path.write_text(json.dumps(proposal.record, indent=2) + "\n", encoding="utf-8")
+
     def run(self, args):
         if args.check == []:
             raise ValueError("--check requires an executable and optional arguments.")
@@ -265,7 +290,8 @@ class PublicIssueRun:
             context_path = workspace / "context.json"
             context_path.write_text(json.dumps(context, ensure_ascii=False), encoding="utf-8")
             source_lines = ContextBuilder._committed_lines(repository, revision, context["finding"]["path"])
-            record = generator.generate(context_path, args.allow_file, source_lines=source_lines)
+            generate = partial(generator.generate, context_path, source_lines=source_lines)
+            record = generate(args.allow_file)
             record["source"] = {"url": source.url, "ref": requested_ref}
             if args.issue is not None:
                 record["source"]["issue_url"] = args.issue
@@ -275,7 +301,7 @@ class PublicIssueRun:
 
             output.mkdir(mode=0o700)
             proposal_path = output / "proposal.json"
-            proposal_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+            self._write_proposal(proposal_path, proposal)
             report = {"schema_version": 1, "base_commit": revision, "proposal": str(proposal_path)}
             if record["manual_review"] is not None:
                 return {**report, "status": "manual_review", "reason": record["manual_review"]}, 0
@@ -287,22 +313,11 @@ class PublicIssueRun:
                 first = output / "first-attempt.json"
                 ValidationBundle.from_validation(proposal, validation).write(first)
                 report["first_attempt"] = str(first)
-                try:
-                    revised = generator.generate(context_path, source_lines=source_lines, feedback=feedback)
-                except ValueError as error:
-                    report["retry_error"] = str(error)
-                else:
-                    for key in ("source", "location"):
-                        if key in record:
-                            revised[key] = record[key]
-                    if revised["manual_review"]:
-                        report["retry_manual_review"] = revised["manual_review"]
-                    elif revised["diff"] == record["diff"]:
-                        report["retry_error"] = "Model repeated the unsuccessful edit."
-                    else:
-                        proposal = SavedProposal(revised)
-                        validation, code = validator.validate(proposal, args.check)
-                        proposal_path.write_text(json.dumps(revised, indent=2) + "\n", encoding="utf-8")
+                revised = self._retry_proposal(generate, feedback, record, report)
+                if revised is not None:
+                    proposal = revised
+                    validation, code = validator.validate(proposal, args.check)
+                    self._write_proposal(proposal_path, proposal)
             bundle_path = output / "validation-bundle.json"
             ValidationBundle.from_validation(proposal, validation).write(bundle_path)
             return {
