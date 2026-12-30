@@ -3,9 +3,11 @@ import json
 import re
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
+from itertools import pairwise
 from pathlib import Path
 
 from openremediate.findings.context import MAX_EXCERPT_LINES, bounded_text
+from openremediate.findings.records import read_bounded
 from openremediate.findings.related import (
     MAX_LINE_CHARS,
     MAX_RELATED_BYTES,
@@ -194,7 +196,20 @@ class OllamaProvider:
             raise ValueError("Malformed Ollama response.") from error
 
 
-class UnifiedDiff:
+class _Patch:
+    """Check every file before applying the original diff in one Git operation."""
+
+    def digest(self):
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+    def apply(self, repository):
+        for section in self.sections:
+            section.validate()
+            section.check_target(repository)
+        apply_diff(repository, self.text)
+
+
+class UnifiedDiff(_Patch):
     """A single-file proposal diff and its validation rules."""
 
     def __init__(self, path, text):
@@ -242,8 +257,9 @@ class UnifiedDiff:
         ]
         return cls(path, "\n".join(parts) + "\n")
 
-    def digest(self):
-        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+    @property
+    def sections(self):
+        return (self,)
 
     def validate(self, excerpts=None):
         diff, path = self.text, self.path
@@ -292,10 +308,6 @@ class UnifiedDiff:
         mode, _, _ = entry.partition(" ")
         if mode not in {"100644", "100755"}:
             raise ValueError("Patch target must be an existing regular file.")
-    def apply(self, repository):
-        self.validate()
-        self.check_target(repository)
-        apply_diff(repository, self.text)
 
 
 def apply_diff(repository, text):
@@ -313,30 +325,21 @@ def approved_paths(primary, extras):
     return paths
 
 
-class MultiFileDiff:
+class MultiFileDiff(_Patch):
     def __init__(self, paths, text):
         self.path = paths[0]
         self.text = bounded_text(text, "Proposal diff", MAX_DIFF_CHARS)
         headers = list(FILE_HEADER.finditer(self.text))
         if not headers or headers[0].start() != 0 or len(headers) > len(paths):
             raise ValueError("Diff headers must name only approved Python files.")
+        boundaries = [header.start() for header in headers] + [len(self.text)]
         self.sections = [
-            UnifiedDiff(header[1], self.text[header.start():end])
-            for header, end in zip(headers, [*(header.start() for header in headers[1:]), len(self.text)])
+            UnifiedDiff(header[1], self.text[start:end])
+            for header, (start, end) in zip(headers, pairwise(boundaries), strict=True)
         ]
         self.paths = tuple(section.path for section in self.sections)
         if len(set(self.paths)) != len(self.paths) or not set(self.paths) <= set(paths):
             raise ValueError("Diff contains a duplicate or unapproved Python file.")
-
-    def digest(self):
-        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
-
-    def apply(self, repository):
-        for section in self.sections:
-            section.validate()
-            section.check_target(repository)
-        apply_diff(repository, self.text)
-
 
 class SavedProposal:
     """A proposal record loaded for validation or replay."""
@@ -346,10 +349,7 @@ class SavedProposal:
 
     @classmethod
     def read(cls, path):
-        with path.open("rb") as proposal_file:
-            raw = proposal_file.read(MAX_PROPOSAL_BYTES + 1)
-        if len(raw) > MAX_PROPOSAL_BYTES:
-            raise ValueError("Proposal exceeds the 128 KiB limit.")
+        raw = read_bounded(path, MAX_PROPOSAL_BYTES, "Proposal exceeds the 128 KiB limit.")
         return cls(json.loads(raw))
 
     @property
@@ -430,10 +430,7 @@ class ProposalGenerator:
 
     @classmethod
     def _load_context(cls, path):
-        with path.open("rb") as source:
-            raw = source.read(MAX_CONTEXT_BYTES + 1)
-        if len(raw) > MAX_CONTEXT_BYTES:
-            raise ValueError("Context exceeds the 128 KiB limit.")
+        raw = read_bounded(path, MAX_CONTEXT_BYTES, "Context exceeds the 128 KiB limit.")
         record = json.loads(raw)
         if record["schema_version"] != 1:
             raise ValueError("Expected context schema_version 1.")

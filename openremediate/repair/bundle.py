@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from openremediate.findings.records import read_bounded
+
 from .proposal import SavedProposal
 from .validation import ValidationService, check_result
 from .verification import verification_verdict
@@ -48,10 +50,7 @@ class ValidationBundle:
 
     @classmethod
     def read(cls, path):
-        with path.open("rb") as bundle_file:
-            raw = bundle_file.read(MAX_BUNDLE_BYTES + 1)
-        if len(raw) > MAX_BUNDLE_BYTES:
-            raise ValueError("Validation bundle exceeds the 1 MiB limit.")
+        raw = read_bounded(path, MAX_BUNDLE_BYTES, "Validation bundle exceeds the 1 MiB limit.")
         return cls(json.loads(raw))
 
     def verify(self):
