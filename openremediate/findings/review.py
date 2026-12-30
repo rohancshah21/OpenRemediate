@@ -7,12 +7,13 @@ from collections import OrderedDict, defaultdict, deque
 from itertools import islice
 from pathlib import Path, PurePosixPath
 
-from openremediate.repair.proposal import OllamaProvider
+from openremediate.repair.proposal import OllamaProvider, ResponseLimitError
 from openremediate.repository import GitRepository
 from openremediate.scope import is_python_source, python_path
 
 from .behavior import BehaviorProbe
 from .context import ScanReport, bounded_text
+from .contracts import Contract, compare_behavior, function_span, review_examples
 from .evidence import check_evidence
 from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
@@ -170,7 +171,8 @@ def packed_focused_batches(batches):
 
 
 class ReviewSource:
-    def __init__(self, repository, revision):
+    def __init__(self, repository, revision, *, functional=False):
+        self.functional = functional
         self.repository = repository
         self.revision = revision
         self.modules = {}
@@ -192,6 +194,7 @@ class ReviewSource:
         # A wider local search does not widen the model's module allowance.
         remaining = MAX_INDEX_BYTES
         candidates = {}
+        decisions = {}
         indexed = 0
         entries = (entry for entry in self.repository.tree_blobs(self.revision) if is_python_source(entry[0]))
         ordered = sorted(entries, key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
@@ -221,14 +224,20 @@ class ReviewSource:
                     reason = "non_text_module"
                 else:
                     probes = []
-                    if inspect:
-                        probes = list(islice(BehaviorProbe.collect(path, lines), MAX_PROBES))
+                    if inspect and (tree := _parse(lines)) is not None:
+                        if self.functional:
+                            decisions[path] = sum(isinstance(n, (ast.If, ast.IfExp, ast.Match))
+                                                  for n in ast.walk(tree))
+                        probes = list(islice(BehaviorProbe.from_tree(path, tree), MAX_PROBES))
+                        probes.extend(islice(Contract.from_tree(path, tree), MAX_PROBES - len(probes)))
                     candidates[path] = (lines, probes)
                     continue
             self.skipped.append({"path": path, "reason": reason})
 
         priority = [path for path, (_, probes) in candidates.items() if probes][:MAX_PROBES]
-        for path in sorted(candidates, key=lambda path: path not in priority):
+        # Keep explicit probes first. Break ties in stable Git order.
+        paths = sorted(candidates, key=lambda p: -decisions.get(p, 0)) if decisions else candidates
+        for path in dict.fromkeys([*priority, *paths]):
             if len(self.modules) == limit:
                 self.skipped.append({"path": path, "reason": "module_count_limit"})
                 continue
@@ -472,7 +481,12 @@ class ReviewSource:
         batches = 0
         for probe in self.probes[:min(MAX_PROBES, limit // 3)]:
             lines = self.modules[probe.path]
-            pieces = [ReviewChunk(probe.path, excerpt_lines(lines, first, last)) for first, last in probe.ranges]
+            ranges = probe.ranges
+            if self.functional:
+                span = function_span(lines, probe.line)
+                if span and all(span[0] <= start and end <= span[1] for start, end in ranges):
+                    ranges = (span,)
+            pieces = [ReviewChunk(probe.path, excerpt_lines(lines, first, last)) for first, last in ranges]
             chunk = PackedReviewChunk(probe.path, pieces)
             if chunk.cost > MAX_CHUNK_BYTES or any(line["truncated"] for line in chunk.excerpts):
                 continue
@@ -531,7 +545,8 @@ class ReviewSource:
             yield batch
 
         remaining = min(coverage_slots, limit - batches)
-        covered_paths = set()
+        # Spend fallback slots on unseen modules before repeating a primary excerpt's file.
+        covered_paths = {path for path, _, _ in scheduled} if self.functional else set()
         bindings = {}
         for path, items in dependencies.items():
             spans = [(a, b) for file, a, b in scheduled if file == path]
@@ -667,6 +682,8 @@ class ReviewFindings:
 
 
 class PythonReview:
+    functional_only = False
+
     @staticmethod
     def add_arguments(parser):
         parser.add_argument("checkout", type=Path, help="Root of an authorized local Git checkout")
@@ -697,7 +714,7 @@ class PythonReview:
 
     def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None, structured=False, evidence=False, focused_limit=None, decision_criteria=False, compact_source=False, source_facts=True):
         findings = ReviewFindings(scan, revision)
-        source = ReviewSource(repository, revision)
+        source = ReviewSource(repository, revision, functional=self.functional_only)
         source.load(max_modules, focused=focused_limit is not None)
         provider = provider or OllamaProvider(model)
         reviewed = []
@@ -716,7 +733,7 @@ class PythonReview:
             instructions += "\n" + DECISION_CRITERIA
         if compact_source:
             instructions += SHORT_CITATIONS
-        fact_index = SourceFacts(source.modules) if focused_limit is not None and source_facts else None
+        fact_index = SourceFacts(source.modules) if focused_limit is not None and source_facts and not self.functional_only else None
         request_options = {"compact_json": True} if compact_source else {}
         rejected = []
         truncated_paths = set()
@@ -740,7 +757,14 @@ class PythonReview:
                     scanner_context = []
                     payload["scanner_findings"] = []
                     probe = primary.probe
-                    items = probe.review(provider, payload, source.modules[probe.path][probe.line - 1])
+                    operation = source.modules[probe.path][probe.line - 1]
+                    items = probe.review(provider, payload, operation)
+                    if self.functional_only and not items:
+                        reason = compare_behavior(provider, payload, probe.line, operation, probe.observation)
+                        if reason:
+                            items = probe.candidate(reason)
+                elif self.functional_only:
+                    items = review_examples(provider, payload)
                 else:
                     facts = fact_index.select(chunk.payload for chunk in batch.values()) if fact_index else []
                     if facts:
@@ -755,13 +779,17 @@ class PythonReview:
                     failure = {"batch": number, "diagnostic": str(error)}
                 source.skipped.extend({**location, "reason": "batch_failed"}
                                       for chunk in batch.values() for location in chunk.locations())
-                transport_failed = True
+                transport_failed = not (self.functional_only and isinstance(error, ResponseLimitError))
                 continue
 
             accepted = 0
             for index, item in enumerate(items):
                 try:
                     candidate = findings.validate_candidate(item, batch)
+                    if self.functional_only and not primary.probe:
+                        site = candidate["citations"][0]
+                        if not implementation_line(source.modules[site["path"]], site["start_line"]):
+                            raise ValueError("The proposed operation needs an executable source citation.")
                     if primary.probe:
                         candidate["basis"] = "behavior_trace"
                     if (decision_criteria and focused_limit is not None
@@ -770,6 +798,8 @@ class PythonReview:
                             "reason": "The claim cites supporting code without citing the primary operation.",
                             "primary": next(path for path in batch if path in primaries), "candidate": candidate,
                         })
+                    elif self.functional_only and not primary.probe and focused_limit and decision_criteria:
+                        self._check_example(candidate, source, provider, findings, review_questions)
                     else:
                         findings.merge([candidate], scanner_context, provider.model)
                 except ValueError as error:
@@ -803,3 +833,43 @@ class PythonReview:
         if evidence and reviewed:
             report = check_evidence(report, repository, provider, source_facts=source_facts)
         return report, 2 if failure else 0
+
+
+def implementation_line(lines, line):
+    """Exclude comments and standalone documentation from implementation evidence."""
+    if not lines[line - 1].strip() or lines[line - 1].lstrip().startswith("#"):
+        return False
+    tree = _parse(lines)
+    if tree is None:
+        return False
+    return not any(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+                   and isinstance(n.value.value, str) and n.lineno <= line <= n.end_lineno
+                   for n in ast.walk(tree))
+
+
+class FunctionalReview(PythonReview):
+    """Use the same focused checkout pipeline for Python API correctness alone."""
+
+    functional_only = True
+
+    @staticmethod
+    def _check_example(candidate, source, provider, findings, questions):
+        """Keep unsupported examples available for review, separate from traced findings."""
+        site, support = candidate["citations"]
+        path, line = site["path"], site["start_line"]
+        lines = source.modules[path]
+        span = function_span(lines, line)
+        if not span or not span[0] <= support["start_line"] <= span[1]:
+            reason = "Cannot check the example and its contract in one bounded function."
+        else:
+            chunk = ReviewChunk(path, excerpt_lines(lines, *span))
+            payload = {"revision": source.revision, "modules": [chunk.prompt_payload(True)], "scanner_findings": []}
+            comparison = compare_behavior(provider, payload, line, lines[line - 1],
+                                          candidate["explanation"], traced=False)
+            if comparison:
+                candidate["basis"] = "behavior_example"
+                candidate["assumptions"] = [comparison[:300]]
+                findings.merge([candidate], [], provider.model)
+                return
+            reason = "The complete function did not substantiate the example."
+        questions.append({"reason": reason, "primary": path, "candidate": candidate})

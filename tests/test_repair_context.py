@@ -4,7 +4,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from openremediate.repair.grounding import ExpressionEdit, check_edit, repair_hints
+from openremediate.repair.grounding import (
+    ExpressionEdit,
+    PredicateEdit,
+    check_edit,
+    repair_hints,
+)
 from openremediate.repair.proposal import ProposalGenerator
 from openremediate.workflows.remote import PublicIssueRun
 
@@ -107,3 +112,67 @@ def combine(prefix: bytes, enabled: bool) -> bytes:
         for status in ("timed_out", "passed", "error", "omitted"):
             report["checks"]["base"] = {"status": status, "exit_code": 0}
             self.assertIsNone(PublicIssueRun._retry_feedback(record, report))
+
+
+class BranchEditTests(unittest.TestCase):
+    def edit(self, line, action, value, reason=None):
+        provider = Mock()
+        provider.request_structured.return_value = {
+            "rationale": "Untrusted interpretation", "edit": action,
+            "expression": value, "manual_review": reason,
+        }
+        data = {"target": {"start_line": 8, "lines": [line]}, "observation": "Observed behavior."}
+        edit = ExpressionEdit.select(data)
+        if isinstance(edit, PredicateEdit) and (action == "condition" or action == "abstain" and value is None):
+            provider.request_structured.return_value = {"condition": value if action == "condition" else "manual_review"}
+        return edit.request(provider, data)
+
+    def test_prepare_retains_original_condition_and_indentation(self):
+        line = "\tif 0 not in values:"
+        for expr in ("tuple(values)", "values = tuple(values)"):
+            result = self.edit(line, "prepare", expr)
+            self.assertEqual(result["replacement"]["lines"], ["\tvalues = tuple(values)", line])
+            self.assertIn("Observed behavior", result["rationale"])
+            self.assertNotIn("Untrusted", result["rationale"])
+
+    def test_replace_guard_or_abstain(self):
+        line = "    if limit:"
+        result = self.edit(line, "condition", "limit is not None")
+        self.assertEqual(result["replacement"]["lines"], ["    if limit is not None:"])
+        self.assertIsNone(self.edit(line, "abstain", None, "Unclear")["replacement"])
+        with self.assertRaises(ValueError):
+            self.edit(line, "abstain", "limit", "Unclear")
+
+    def test_invalid_branch_values_are_not_rendered(self):
+        for edit, value in (("prepare", "other = list(items)"), ("prepare", "items; other()"),
+                            ("condition", "True"), ("condition", "items = 1"),
+                            ("condition", "(x := items)"), ("condition", None)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.edit("if items:", edit, value)
+
+    def test_ambiguous_inputs_keep_existing_edit_path(self):
+        for text in ["if a and b:", "if value: pass", "if ready():", "if value:  # reason", "elif value:"]:
+            data = {"target": {"start_line": 6, "lines": [text]}, "observation": "Trace"}
+            self.assertIsNone(ExpressionEdit.select(data))
+        self.assertIsNone(ExpressionEdit.select({"target": {"lines": ["if items:"]}}))
+
+
+class PredicateTests(unittest.TestCase):
+    def test_only_reuse_visible_tests_on_the_same_value(self):
+        edit = PredicateEdit(5, "    if data:", "data")
+        body = "        tag = 1 if isinstance(data, int) else 2\n        if tag:"
+        self.assertEqual(edit._guarded_type(body), "isinstance(data, int)")
+        for changed in (body.replace("data", "other"), body.replace("isinstance", "custom"),
+                        "        data = transform()\n" + body):
+            self.assertIsNone(edit._guarded_type(changed))
+
+    def test_existing_classifier_preserves_nonmatching_values(self):
+        provider = Mock()
+        expr = "callable(transform) or transform"
+        provider.request_structured.return_value = {"condition": expr}
+        edit = PredicateEdit(3, "    if transform:", "transform")
+        payload = {"observation": "Callback skipped.", "suffix": "        result = transform(x) if callable(transform) else transform"}
+        self.assertEqual(edit.request(provider, payload)["replacement"]["lines"], [f"    if {expr}:"])
+        payload["suffix"] = "        result = transform(x)"
+        with self.assertRaisesRegex(ValueError, "predicate"):
+            edit.request(provider, payload)

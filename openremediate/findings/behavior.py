@@ -13,7 +13,7 @@ PROPERTIES = {
 }
 
 
-def _walk(nodes):
+def _walk(nodes, *, values_first=False):
     """Stay inside one lexical scope."""
     stack = list(reversed(nodes))
     while stack:
@@ -21,7 +21,14 @@ def _walk(nodes):
         if isinstance(node, (*FUNCTIONS, ast.ClassDef, ast.Lambda)):
             continue
         yield node
-        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+        if values_first and isinstance(node, (ast.Assign, ast.AnnAssign)):
+            # x = consume(x) reads the old x before rebinding it.
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            stack.extend(reversed(targets))
+            if node.value is not None:
+                stack.append(node.value)
+        else:
+            stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
 def _optional_names(args):
@@ -103,9 +110,11 @@ class BehaviorProbe:
 
     @classmethod
     def collect(cls, path, lines):
-        tree = _parse(lines)
-        if tree is None:
-            return
+        if (tree := _parse(lines)) is not None:
+            yield from cls.from_tree(path, tree)
+
+    @classmethod
+    def from_tree(cls, path, tree):
         classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
         for node in tree.body:
             if isinstance(node, FUNCTIONS):
@@ -231,11 +240,14 @@ class BehaviorProbe:
             raise ValueError("Invalid behavior review response.")
         if response["verdict"] == "abstain":
             return []
+        return self.candidate(response["explanation"])
+
+    def candidate(self, explanation):
         locations = [(self.line, self.line)]
         if self.support:
             locations.append(self.support)
         return [{
-            "title": self.title, "explanation": response["explanation"], "assumptions": [self.observation],
+            "title": self.title, "explanation": explanation, "assumptions": [self.observation],
             "confidence": "medium", "scanner_fingerprint": None,
             "citations": [{"path": self.path, "start_line": a, "end_line": b} for a, b in locations],
         }]

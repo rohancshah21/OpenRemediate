@@ -16,7 +16,13 @@ from openremediate.findings.related import (
 )
 from openremediate.scope import python_path
 
-from .grounding import MAX_HINT_CHARS, ExpressionEdit, check_edit
+from .grounding import (
+    MAX_HINT_CHARS,
+    BranchEdit,
+    ExpressionEdit,
+    PredicateEdit,
+    check_edit,
+)
 
 MAX_CONTEXT_BYTES = 128 * 1024
 MAX_PROPOSAL_BYTES = 128 * 1024
@@ -63,6 +69,10 @@ def proposal_path(value):
     return path
 
 
+class ResponseLimitError(ValueError):
+    """One response exhausted its generation allowance."""
+
+
 class OllamaProvider:
     """Client for the local Ollama model server."""
 
@@ -101,7 +111,13 @@ class OllamaProvider:
             "lines": [line["text"] for line in lines if start <= line["line"] <= end],
         }
         payload["suffix"] = source(line for line in lines if line["line"] > end)
+        behavior = payload.pop("behavior", None)
         specialized = ExpressionEdit.select(payload)
+        if behavior and isinstance(specialized, BranchEdit):
+            if not isinstance(specialized, PredicateEdit):
+                payload["description"] = behavior
+        else:
+            payload.pop("observation", None)
         if specialized:
             payload["related_excerpts"] = [
                 item for item in payload["related_excerpts"] if item["role"] in {"enclosing", "citation"}
@@ -121,7 +137,7 @@ class OllamaProvider:
             )
         return self.request_structured(payload, instructions, LINE_EDIT_PROPERTIES, compact_json=True)
 
-    def request_structured(self, context, instructions, properties, *, compact_json=False):
+    def request_structured(self, context, instructions, properties, *, compact_json=False, max_output=4096):
         payload = {
             "model": self.model,
             "messages": [
@@ -131,7 +147,7 @@ class OllamaProvider:
                 )},
             ],
             "stream": False,
-            "options": {"temperature": 0, "num_predict": 4096, "num_ctx": 16384},
+            "options": {"temperature": 0, "num_predict": max_output, "num_ctx": 16384},
             "format": {
                 "type": "object",
                 "properties": properties,
@@ -141,7 +157,9 @@ class OllamaProvider:
         }
         body = self._post("/api/chat", payload)
         try:
-            if body["done"] is not True or body.get("done_reason") == "length":
+            if body.get("done_reason") == "length":
+                raise ResponseLimitError("Ollama stopped at the response token limit.")
+            if body["done"] is not True:
                 raise ValueError("Ollama did not complete the response.")
             return json.loads(body["message"]["content"])
         except (KeyError, TypeError, json.JSONDecodeError) as error:
@@ -449,6 +467,13 @@ class ProposalGenerator:
 
     def generate(self, context_path, allow_files=(), *, source_lines=None, feedback=None):
         revision, path, context, record = self._load_context(context_path)
+        review = record.get("review_finding") or {}
+        if isinstance(review, dict) and review.get("basis") == "behavior_trace":
+            traces = review.get("assumptions")
+            if not isinstance(traces, list) or len(traces) != 1:
+                raise ValueError("Expected one behavior observation.")
+            context["observation"] = bounded_text(traces[0], "Behavior observation", 300)
+            context["behavior"] = bounded_text(review.get("title"), "Behavior title", 160)
         if feedback:
             context["failed_attempt"] = feedback
         origin = record["finding"].get("origin")
