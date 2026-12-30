@@ -4,6 +4,7 @@ import re
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
+from .records import read_bounded
 
 RESULT_INDEX = re.compile(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*)")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -20,11 +21,7 @@ class SarifReport:
 
     @classmethod
     def read(cls, path, *, max_bytes):
-        with path.open("rb") as source:
-            raw = source.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("SARIF report exceeds the 8 MiB limit.")
-        return cls(raw)
+        return cls(read_bounded(path, max_bytes, "SARIF report exceeds the 8 MiB limit."))
 
     def select(self, result_id, revision, root):
         if not revision or not COMMIT.fullmatch(revision):

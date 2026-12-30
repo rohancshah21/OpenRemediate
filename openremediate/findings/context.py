@@ -6,6 +6,7 @@ from openremediate.repair.grounding import repair_hints
 from openremediate.repository import GitRepository
 from openremediate.scope import python_path
 
+from .records import read_bounded
 from .related import (
     MAX_RELATED_BYTES,
     MAX_RELATED_EXCERPTS,
@@ -38,10 +39,7 @@ class ScanReport:
 
     @classmethod
     def read(cls, path):
-        with path.open("rb") as report_file:
-            raw = report_file.read(MAX_REPORT_BYTES + 1)
-        if len(raw) > MAX_REPORT_BYTES:
-            raise ValueError("Scan report exceeds the 8 MiB limit.")
+        raw = read_bounded(path, MAX_REPORT_BYTES, "Scan report exceeds the 8 MiB limit.")
         return cls(json.loads(raw))
 
     def select(self, fingerprint):
@@ -73,7 +71,6 @@ class ScanReport:
             "description": bounded_text(finding["message"], "Finding message", 4000),
         }
         return provenance, selected
-
 
 
 class ContextBuilder:
@@ -119,10 +116,7 @@ class ContextBuilder:
 
     @staticmethod
     def _review_finding(path, index):
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_REPORT_BYTES + 1)
-        if len(raw) > MAX_REPORT_BYTES:
-            raise ValueError("Review report exceeds the 8 MiB limit.")
+        raw = read_bounded(path, MAX_REPORT_BYTES, "Review report exceeds the 8 MiB limit.")
         report = json.loads(raw)
         return ContextBuilder.review_selection(report.get("review", report), index)
 
@@ -275,22 +269,7 @@ class ContextBuilder:
         if include_related:
             related = CommittedRelatedContext(repository, revision).build(path, lines, start, end)
         if review_finding:
-            cited = []
-            for citation in review_finding["citations"][1:]:
-                file, low, high = (citation[key] for key in ("path", "start_line", "end_line"))
-                source = self._committed_lines(repository, revision, file)
-                if high > len(source):
-                    raise ValueError(f"Review citation ends beyond committed source: {file}")
-                cited.append({**citation, "relationship": "citation", "truncated": False,
-                              "excerpts": excerpt_lines(source, low, high)})
-            combined = []
-            for block in [*cited, *related]:
-                candidate = [*combined, block]
-                if (len(candidate) <= MAX_RELATED_EXCERPTS
-                        and sum(len(item["excerpts"]) for item in candidate) <= MAX_RELATED_LINES
-                        and related_size(candidate) <= MAX_RELATED_BYTES):
-                    combined.append(block)
-            related = combined
+            related = self._include_citations(repository, revision, review_finding["citations"][1:], related)
         hints = repair_hints(lines, start, end)
         return {
             **({"repair_hints": hints} if hints else {}),
@@ -304,3 +283,22 @@ class ContextBuilder:
             "excerpt_truncated": last < min(len(lines), end + PADDING),
             "related_excerpts": related,
         }
+
+    def _include_citations(self, repository, revision, citations, related):
+        """Give secondary citations priority within the shared excerpt budget."""
+        cited = []
+        for citation in citations:
+            file, low, high = (citation[key] for key in ("path", "start_line", "end_line"))
+            source = self._committed_lines(repository, revision, file)
+            if high > len(source):
+                raise ValueError(f"Review citation ends beyond committed source: {file}")
+            cited.append({**citation, "relationship": "citation", "truncated": False,
+                          "excerpts": excerpt_lines(source, low, high)})
+        combined = []
+        for block in [*cited, *related]:
+            candidate = [*combined, block]
+            if (len(candidate) <= MAX_RELATED_EXCERPTS
+                    and sum(len(item["excerpts"]) for item in candidate) <= MAX_RELATED_LINES
+                    and related_size(candidate) <= MAX_RELATED_BYTES):
+                combined.append(block)
+        return combined

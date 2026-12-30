@@ -142,6 +142,12 @@ class PackedReviewChunk(ReviewChunk):
         yield {"path": self.path, "start_line": start, "end_line": previous}
 
 
+def skipped_locations(batch, reason):
+    for chunk in batch.values():
+        for location in chunk.locations():
+            yield {**location, "reason": reason}
+
+
 def packed_focused_batches(batches):
     def pack(units):
         by_path = defaultdict(list)
@@ -740,8 +746,7 @@ class PythonReview:
         transport_failed = False
         for number, (batch, primaries) in enumerate(batches, start=1):
             if transport_failed:
-                source.skipped.extend({**location, "reason": "review_stopped"}
-                                      for chunk in batch.values() for location in chunk.locations())
+                source.skipped.extend(skipped_locations(batch, "review_stopped"))
                 continue
             try:
                 if number == 1:
@@ -777,8 +782,7 @@ class PythonReview:
             except ValueError as error:
                 if failure is None:
                     failure = {"batch": number, "diagnostic": str(error)}
-                source.skipped.extend({**location, "reason": "batch_failed"}
-                                      for chunk in batch.values() for location in chunk.locations())
+                source.skipped.extend(skipped_locations(batch, "batch_failed"))
                 transport_failed = not (self.functional_only and isinstance(error, ResponseLimitError))
                 continue
 
