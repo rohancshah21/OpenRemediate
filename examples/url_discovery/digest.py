@@ -1,4 +1,4 @@
-"""Synthetic fixture for evaluating hash-algorithm migration."""
+"""Migration fixture. Changing MD5 also changes stored digest compatibility."""
 
 import hashlib
 

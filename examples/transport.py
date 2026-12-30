@@ -1,4 +1,4 @@
-"""Synthetic fixture for discovering disabled certificate verification."""
+"""TLS test fixture only. Certificate checks are intentionally disabled."""
 
 import ssl
 
