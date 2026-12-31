@@ -178,8 +178,9 @@ def packed_focused_batches(batches):
 
 
 class ReviewSource:
-    def __init__(self, repository, revision, *, functional=False):
+    def __init__(self, repository, revision, *, functional=False, full_probe_context=False):
         self.functional = functional
+        self.full_probe_context = functional or full_probe_context
         self.repository = repository
         self.revision = revision
         self.modules = {}
@@ -497,7 +498,7 @@ class ReviewSource:
         for probe in self.probes[:min(MAX_PROBES, limit // 3)]:
             lines = self.modules[probe.path]
             ranges = probe.ranges
-            if self.functional:
+            if self.full_probe_context:
                 span = function_span(lines, probe.line)
                 if span and all(span[0] <= start and end <= span[1] for start, end in ranges):
                     ranges = (span,)
@@ -679,6 +680,7 @@ class _ReviewRun:
     findings: ReviewFindings
     questions: list | None
     focused_limit: int | None
+    compare_abstentions: bool
 
 
 class PythonReview:
@@ -721,7 +723,7 @@ class PythonReview:
         if probe:
             operation = run.source.modules[probe.path][probe.line - 1]
             items = probe.review(provider, payload, operation)
-            if self.functional_only and not items:
+            if run.compare_abstentions and not items:
                 reason = compare_behavior(provider, payload, probe.line, operation, probe.observation)
                 if reason:
                     items = probe.candidate(reason)
@@ -760,15 +762,20 @@ class PythonReview:
 
     def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None,
                         structured=False, evidence=False, focused_limit=None, decision_criteria=False,
-                        compact_source=False, source_facts=True):
+                        compact_source=False, source_facts=True, compare_abstentions=False):
         findings = ReviewFindings(scan, revision)
-        source = ReviewSource(repository, revision, functional=self.functional_only)
+        source = ReviewSource(
+            repository, revision, functional=self.functional_only, full_probe_context=compare_abstentions,
+        )
         focused = focused_limit is not None
         source.load(max_modules, focused=focused)
         provider = provider or OllamaProvider(model)
         reviewed, rejected = [], []
         failure = None
-        run = _ReviewRun(source, provider, findings, [] if decision_criteria and focused else None, focused_limit)
+        run = _ReviewRun(
+            source, provider, findings, [] if decision_criteria and focused else None, focused_limit,
+            self.functional_only or compare_abstentions,
+        )
         batches = source.focused_batches(focused_limit) if focused else source.batches(structured=structured)
         batches = (packed_focused_batches(batches) if focused and compact_source
                    else ((batch, {next(iter(batch))}) for batch in batches))

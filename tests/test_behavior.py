@@ -8,6 +8,7 @@ from cli_support import invoke
 
 from openremediate.findings.behavior import BehaviorProbe
 from openremediate.findings.context import ContextBuilder
+from openremediate.findings.contracts import COMPARISON_FIELDS
 from openremediate.findings.review import ReviewSource
 from openremediate.repository import GitRepository
 from openremediate.workflows.remote import PublicGitSource, PublicScan
@@ -139,6 +140,48 @@ class PinnedBehaviorTest(unittest.TestCase):
         candidate["assumptions"] = []
         with self.assertRaisesRegex(ValueError, "observation"):
             ContextBuilder.review_selection(report, 0)
+
+    def test_public_focused_review_compares_expected_behavior_after_probe_abstains(self):
+        scan = {"schema_version": 2, "provenance": {"commit_sha": self.sha, "working_tree": "clean"}, "findings": []}
+
+        def run_with(verdict):
+            comparisons = []
+
+            def answer(payload, instructions, fields, **options):
+                if fields == COMPARISON_FIELDS:
+                    comparisons.append(payload)
+                    return {"verdict": verdict, "expected": "Apply the supplied callback.",
+                            "actual": "Skip a false-valued callback."}
+                if "operation" in payload:
+                    return {"verdict": "abstain", "explanation": "The first review deferred the judgment."}
+                return {"candidates": []}
+
+            with (
+                patch.object(PublicGitSource, "fetch", return_value=(self.repo, self.sha)),
+                patch.object(PublicScan, "scan_checkout", return_value=(scan, 0)),
+                patch("openremediate.findings.review.OllamaProvider.require_local_model"),
+                patch("openremediate.findings.review.OllamaProvider.request_structured", side_effect=answer),
+            ):
+                code, output, error = invoke("scan-url", "https://example.org/project.git", "--model", "local")
+            self.assertEqual(code, 0, error)
+            return json.loads(output)["review"], comparisons
+
+        for verdict in ("bug", "abstain"):
+            with self.subTest(verdict=verdict):
+                report, comparisons = run_with(verdict)
+                self.assertEqual(len(comparisons), 1)
+                comparison, = comparisons
+                self.assertEqual(comparison["revision"], self.sha)
+                self.assertTrue(comparison["operation"].startswith("902:"))
+                self.assertNotIn("working copy", str(comparison))
+                if verdict == "abstain":
+                    self.assertEqual(report["findings"], [])
+                else:
+                    finding, = report["findings"]
+                    self.assertEqual((finding["path"], finding["start_line"]), ("z.py", 902))
+                    candidate = finding["sources"][0]["candidate"]
+                    self.assertEqual(candidate["basis"], "behavior_trace")
+                    self.assertIn("Skip a false-valued callback.", candidate["explanation"])
 
     def test_index_limits_bound_work_beyond_the_model_module_limit(self):
         source = ReviewSource(self.repo, self.sha)
