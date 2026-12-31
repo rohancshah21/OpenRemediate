@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ from openremediate.analysis.scanner import SemgrepScanner
 from openremediate.analysis.source_profile import PUBLIC_PROFILE
 from openremediate.findings.context import ContextBuilder, ScanReport, bounded_text
 from openremediate.findings.issue_location import IssueLocator, issue_description
-from openremediate.findings.review import PythonReview
+from openremediate.findings.review import FunctionalReview, PythonReview
 from openremediate.repair.bundle import ValidationBundle
 from openremediate.repair.proposal import (
     OllamaProvider,
@@ -65,6 +66,33 @@ class PublicGitSource:
         revision = repository.output("rev-parse", "--verify", "FETCH_HEAD^{commit}")
         repository.output("checkout", "--quiet", "--detach", revision)
         return repository, revision
+
+
+class ReviewCommand(PythonReview):
+    """Accept pinned HTTPS sources for Python API behavior review."""
+
+    def run(self, args):
+        if "://" not in args.checkout:
+            return super().run(args)
+        if args.report or args.structured_context or args.check_evidence:
+            raise ValueError("--report, --structured-context and --check-evidence require a local checkout.")
+        if args.revision is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.revision):
+            raise ValueError("--revision requires a full Git commit SHA.")
+        source = PublicGitSource(args.checkout, args.revision or "HEAD")
+        with TemporaryDirectory(prefix="openremediate-api-review-") as directory:
+            repository, revision = source.fetch(Path(directory).resolve())
+            if args.revision and revision != args.revision:
+                raise ValueError("Fetched checkout does not match the pinned revision.")
+            review, code = FunctionalReview().review_checkout(
+                repository, revision, args.model or "qwen2.5-coder:7b", args.max_modules,
+                focused_limit=12, decision_criteria=True, compact_source=True, documented=True,
+            )
+        return {
+            "schema_version": 2, "source": {"url": source.url, "ref": source.ref},
+            "provenance": {"commit_sha": revision, "working_tree": "clean"},
+            "findings": [], "scanner": {"status": "skipped", "reason": "Python API correctness review."},
+            "review": review,
+        }, code
 
 
 class PublicScan:

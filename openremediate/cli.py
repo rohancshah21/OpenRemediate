@@ -7,7 +7,6 @@ from pathlib import Path
 
 from openremediate.analysis.scanner import SemgrepScanner
 from openremediate.findings.context import ContextBuilder
-from openremediate.findings.review import PythonReview
 from openremediate.findings.triage import FindingTriage
 from openremediate.repair.bundle import ValidationBundle
 from openremediate.repair.proposal import (
@@ -18,7 +17,7 @@ from openremediate.repair.proposal import (
 from openremediate.repair.validation import ValidationService
 from openremediate.repository import GitRepository
 from openremediate.workflows.publish import BundlePublisher
-from openremediate.workflows.remote import PublicIssueRun, PublicScan
+from openremediate.workflows.remote import PublicIssueRun, PublicScan, ReviewCommand
 
 
 class OpenRemediateCLI:
@@ -39,7 +38,7 @@ class OpenRemediateCLI:
             "from-url": (PublicIssueRun, "Propose and validate a change in a public Git repository"),
             "scan-url": (PublicScan, "Scan a pinned public Git checkout"),
             "triage": (FindingTriage, "Rank discovered findings with local Ollama"),
-            "review": (PythonReview, "Review committed Python source with local Ollama"),
+            "review": (ReviewCommand, "Review a local checkout or check Python API behavior from an HTTPS URL"),
             "publish": (BundlePublisher, "Publish a reviewed bundle as a draft GitHub pull request"),
         }
         for name, (workflow, description) in self.workflows.items():

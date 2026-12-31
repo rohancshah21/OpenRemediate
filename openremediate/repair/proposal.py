@@ -170,6 +170,8 @@ class OllamaProvider:
                 if response.status == 404:
                     raise ValueError(f"Ollama model {self.model!r} is unavailable. Pull it with Ollama first.")
                 if response.status != 200:
+                    if response.status == 500 and b"token repeat limit reached" in response.read(1024):
+                        raise ResponseLimitError("Ollama stopped at the token repetition limit.")
                     raise ValueError(f"Ollama returned HTTP {response.status}.")
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except (OSError, HTTPException) as error:

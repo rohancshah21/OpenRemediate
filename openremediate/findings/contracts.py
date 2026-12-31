@@ -99,9 +99,17 @@ FIELDS.update(line={"type": "integer"}, contract_line={"type": "integer"},
               verdict={"type": "string", "enum": ["abstain", "bug"]})
 
 
-def review_examples(provider, payload):
+def review_examples(provider, payload, *, concise=False):
     # One short example, even when the model starts repeating a value.
-    example = provider.request_structured(payload, INSTRUCTIONS, FIELDS, compact_json=True, max_output=256)
+    instructions = INSTRUCTIONS
+    fields = FIELDS
+    if concise:
+        instructions += " Give only short literals. Omit setup. For abstention leave string fields empty."
+        fields = {"verdict": FIELDS["verdict"], **FIELDS}
+        for key in ("input", "operation", "expected", "actual"):
+            fields[key] = {"type": "string", "maxLength": 48}
+        fields["path"] = {"type": "string", "enum": [m["path"] for m in payload["modules"]]}
+    example = provider.request_structured(payload, instructions, fields, compact_json=True, max_output=256)
     if (not isinstance(example, dict) or example.keys() != FIELDS.keys()
             or example["verdict"] not in ("abstain", "bug")):
         raise ValueError("Invalid functional review response.")

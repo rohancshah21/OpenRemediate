@@ -19,6 +19,7 @@ from .contracts import Contract, compare_behavior, function_span, review_example
 from .documented import COMPARE_EXAMPLE, EXAMPLE_FIELDS, DocumentedExamples, differs
 from .evidence import check_evidence
 from .example_facts import literal_example_fact
+from .package_inventory import production_paths
 from .records import object_schema
 from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
@@ -209,9 +210,13 @@ class ReviewSource:
         remaining, indexed = MAX_INDEX_BYTES, 0
         candidates, decisions = {}, {}
         entries = list(self.repository.tree_blobs(self.revision))
+        self.production = production_paths(self.repository, entries) if self.functional and focused else None
         ordered = sorted((entry for entry in entries if is_python_source(entry[0])),
                          key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
         for path, mode, object_id, size in ordered:
+            if self.production is not None and path not in self.production and mode in {"100644", "100755"}:
+                self.skipped.append({"path": path, "reason": "outside_package"})
+                continue
             inspect = (focused and path.endswith(".py") and self.module_priority(path) < 2
                        and indexed < MAX_INDEX_FILES and size <= remaining)
             reason = self._skip_reason(path, mode, size, len(candidates) >= limit and not inspect)
@@ -478,10 +483,26 @@ class ReviewSource:
             score, chunk, _ = item
             return self.module_priority(chunk.path) < 2, not chunk.path.endswith(".pyi"), score
 
+        if self.functional:
+            ranked = self._api_windows(units, windows, limit)
+            return ranked, definitions, dependencies, documentation
+
         # Reserve up to a quarter of the slots for long functions.
         ranked = sorted(windows, key=priority, reverse=True)[:limit // 4]
         ranked.extend(sorted(units, key=priority, reverse=True))
         return ranked, definitions, dependencies, documentation
+
+    def _api_windows(self, units, windows, limit):
+        """Give distinct production modules a turn before returning to the same API."""
+        covered = {probe.path for probe in self.probes[:min(MAX_PROBES, limit // 3)]}
+        by_path = defaultdict(list)
+        for unit in [*windows, *units]:
+            _, chunk, _ = unit
+            by_path[chunk.path].append(unit)
+        ranked = [(turn + (path in covered), unit)
+                  for path in self.modules for turn, unit in enumerate(by_path[path])]
+        ranked.sort(key=lambda pair: pair[0])
+        return [unit for _, unit in ranked]
 
     def _with_helpers(self, chunk, references, definitions):
         batch = {chunk.path: chunk}
@@ -576,6 +597,14 @@ class ReviewSource:
         focus_limit = limit - coverage_slots
 
         remaining_bytes = MAX_CHUNK_BYTES
+        # A concrete input and its computed result take priority over another API sample.
+        if self.functional and limit >= 4:
+            for batch in self._documented_batches(units, min(limit // 4, focus_limit - batches)):
+                remaining_bytes -= compact_size(batch)
+                scheduled.update((item.path, span["start_line"], span["end_line"])
+                                 for item in batch.values() for span in item.locations())
+                batches += 1
+                yield batch
         for _, chunk, references in units:
             if batches >= focus_limit:
                 break
@@ -610,7 +639,7 @@ class ReviewSource:
             yield {chunk.path: chunk}
 
         # Use spare slots without displacing the normal review windows.
-        slots = min(limit // 4, limit - batches)
+        slots = 0 if self.functional else min(limit // 4, limit - batches)
         for batch in self._documented_batches(units, slots):
             scheduled.update((item.path, span["start_line"], span["end_line"])
                              for item in batch.values() for span in item.locations())
@@ -745,6 +774,7 @@ class _ReviewRun:
     questions: list | None
     focused_limit: int | None
     compare_abstentions: bool
+    retried_example: bool = False
 
 
 class PythonReview:
@@ -752,8 +782,8 @@ class PythonReview:
 
     @staticmethod
     def add_arguments(parser):
-        parser.add_argument("checkout", type=Path, help="Root of an authorized local Git checkout")
-        parser.add_argument("--model", required=True, help="Installed local Ollama model tag")
+        parser.add_argument("checkout", help="Local checkout or HTTPS repository URL for API correctness review")
+        parser.add_argument("--model", help="Installed local Ollama tag (URL default: qwen2.5-coder:7b)")
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
         PythonReview.add_layout_arguments(parser, "Review prioritized functions and module-level statements")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
@@ -767,7 +797,9 @@ class PythonReview:
         layout.add_argument("--focused-context", action="store_true", help=focused_help)
 
     def run(self, args):
-        checkout = args.checkout.resolve()
+        if not args.model:
+            raise ValueError("Local checkout review requires --model.")
+        checkout = Path(args.checkout).resolve()
         repository = GitRepository(checkout)
         repository.env = {**repository.env, "GIT_NO_REPLACE_OBJECTS": "1"}
         if repository.root() != checkout:
@@ -796,7 +828,13 @@ class PythonReview:
                     items = probe.candidate(reason)
             return items
         if self.functional_only:
-            return review_examples(provider, payload)
+            try:
+                return review_examples(provider, payload)
+            except ResponseLimitError:
+                if not run.focused_limit or run.retried_example:
+                    raise
+                run.retried_example = True
+                return review_examples(provider, payload, concise=True)
         facts = fact_index.select(chunk.payload for chunk in batch.values()) if fact_index else []
         if facts:
             payload["source_facts"] = facts
@@ -878,7 +916,7 @@ class PythonReview:
                 "reason": "The claim cites supporting code without citing the primary operation.",
                 "primary": next(path for path in batch if path in primaries), "candidate": candidate,
             })
-        elif self.functional_only and not probe and run.focused_limit and run.questions is not None:
+        elif self.functional_only and not (probe or primary.example) and run.focused_limit and run.questions is not None:
             self._check_example(candidate, run.source, run.provider, run.findings, run.questions)
         else:
             run.findings.merge([candidate], scanner_context, run.provider.model)
@@ -962,6 +1000,10 @@ class PythonReview:
         }
         if evidence and reviewed:
             report = check_evidence(report, repository, provider, source_facts=source_facts)
+        if self.functional_only and focused:
+            production = {path for path in source.production if path.endswith(".py")}
+            seen = {item["path"] for item in reviewed} & production
+            report["coverage"].update(production_files=len(production), production_files_seen=len(seen))
         return report, 2 if failure else 0
 
 
