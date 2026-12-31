@@ -2,7 +2,7 @@
 import json
 from copy import deepcopy
 
-from openremediate.scope import python_path
+from openremediate.scope import behavior_evidence_path, is_python_source, python_path
 
 from .context import ContextBuilder, bounded_text
 from .records import object_schema
@@ -84,8 +84,9 @@ def check_evidence(report, repository, provider, *, source_facts=True):
                 candidate = source["candidate"]
                 blocks = []
                 modules = {}
-                for citation in candidate["citations"]:
-                    path = python_path(citation["path"]).as_posix()
+                for position, citation in enumerate(candidate["citations"]):
+                    scope = behavior_evidence_path if position and candidate.get("basis") == "documented_behavior" else python_path
+                    path = scope(citation["path"]).as_posix()
                     if path not in modules:
                         modules[path] = ContextBuilder._committed_lines(repository, revision, path)
                     lines = modules[path]
@@ -101,7 +102,9 @@ def check_evidence(report, repository, provider, *, source_facts=True):
                 if not blocks:
                     raise ValueError("Cited source exceeds the evidence budget.")
                 payload = {"revision": revision, "claim": claim, "source": blocks}
-                facts = SourceFacts(modules).select(blocks) if source_facts else []
+                facts = SourceFacts({path: lines for path, lines in modules.items() if is_python_source(path)}).select(
+                    blocks,
+                ) if source_facts else []
                 if facts and len(json.dumps({**payload, "source_facts": facts}).encode()) <= MAX_EVIDENCE_BYTES:
                     payload["source_facts"] = facts
                 instructions = INSTRUCTIONS + (SOURCE_FACT_GUIDANCE if "source_facts" in payload else "")

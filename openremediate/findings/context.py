@@ -4,7 +4,7 @@ from pathlib import Path
 
 from openremediate.repair.grounding import repair_hints
 from openremediate.repository import GitRepository
-from openremediate.scope import python_path
+from openremediate.scope import behavior_evidence_path, python_path
 
 from .records import read_bounded
 from .related import (
@@ -155,8 +155,12 @@ class ContextBuilder:
         if not isinstance(citations, list) or not 1 <= len(citations) <= 4:
             raise ValueError("Review finding must have up to four source citations.")
         locations = []
-        for citation in citations:
-            file = python_path(citation["path"]).as_posix()
+        documented = candidate.get("basis") == "documented_behavior"
+        if documented and len(citations) < 2:
+            raise ValueError("Documented behavior findings require implementation and behavior citations.")
+        for position, citation in enumerate(citations):
+            scope = behavior_evidence_path if position and documented else python_path
+            file = scope(citation["path"]).as_posix()
             start, end = citation["start_line"], citation["end_line"]
             if type(start) is not int or type(end) is not int or not 1 <= start <= end or end - start >= 8:
                 raise ValueError("Invalid review citation range.")
@@ -165,6 +169,8 @@ class ContextBuilder:
         finding = {**locations[0], "origin": "ollama_review", "fingerprint": None, "rule_id": None,
                    "description": bounded_text(candidate["explanation"], "Review explanation", 4000)}
         evidence = {"model": model, "index": index, "citations": locations, "explanation": finding["description"]}
+        if documented:
+            evidence["basis"] = "documented_behavior"
         for field in ("title", "confidence", "assumptions"):
             if field in candidate:
                 evidence[field] = candidate[field]

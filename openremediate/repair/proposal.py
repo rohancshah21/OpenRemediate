@@ -17,7 +17,7 @@ from openremediate.findings.related import (
     RELATIONSHIPS,
     related_size,
 )
-from openremediate.scope import python_path
+from openremediate.scope import behavior_evidence_path, python_path
 
 from .grounding import (
     MAX_HINT_CHARS,
@@ -408,8 +408,9 @@ class ProposalGenerator:
                 or type(block["end_line"]) is not int or block["end_line"] != lines[-1]["line"]
             ):
                 raise ValueError("Invalid related excerpt location or relationship.")
+            scope = behavior_evidence_path if block["relationship"] == "citation" else python_path
             validated.append({
-                "path": python_path(block["path"]).as_posix(), "relationship": block["relationship"],
+                "path": scope(block["path"]).as_posix(), "relationship": block["relationship"],
                 "start_line": lines[0]["line"], "end_line": lines[-1]["line"],
                 "excerpts": lines, "truncated": block["truncated"],
             })

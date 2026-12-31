@@ -16,7 +16,9 @@ from . import related
 from .behavior import BehaviorProbe
 from .context import ScanReport, blob_lines, bounded_text
 from .contracts import Contract, compare_behavior, function_span, review_examples
+from .documented import COMPARE_EXAMPLE, EXAMPLE_FIELDS, DocumentedExamples, differs
 from .evidence import check_evidence
+from .example_facts import literal_example_fact
 from .records import object_schema
 from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
@@ -75,6 +77,7 @@ RESPONSE_PROPERTIES = {
 
 class ReviewChunk:
     probe = None
+    example = None
 
     def __init__(self, path, excerpts, imports=()):
         self.path = path
@@ -164,13 +167,14 @@ def packed_focused_batches(batches):
 
     pending = []
     for unit in batches:
-        probe = next(iter(unit.values())).probe
-        if pending and (probe or len(pending) == MAX_MODULES_PER_BATCH
+        primary = next(iter(unit.values()))
+        isolated = primary.probe or primary.example
+        if pending and (isolated or len(pending) == MAX_MODULES_PER_BATCH
                         or compact_size(pack([*pending, unit])[0]) > MAX_CHUNK_BYTES):
             yield pack(pending)
             pending = []
-        if probe:
-            yield unit, set(unit)
+        if isolated:
+            yield unit, {primary.path}
         else:
             pending.append(unit)
     if pending:
@@ -178,9 +182,11 @@ def packed_focused_batches(batches):
 
 
 class ReviewSource:
-    def __init__(self, repository, revision, *, functional=False, full_probe_context=False):
+    def __init__(self, repository, revision, *, functional=False, full_probe_context=False, documented=False):
         self.functional = functional
         self.full_probe_context = functional or full_probe_context
+        self.documented = documented
+        self.examples = None
         self.repository = repository
         self.revision = revision
         self.modules = {}
@@ -202,8 +208,9 @@ class ReviewSource:
         # A wider local search does not widen the model's module allowance.
         remaining, indexed = MAX_INDEX_BYTES, 0
         candidates, decisions = {}, {}
-        entries = (entry for entry in self.repository.tree_blobs(self.revision) if is_python_source(entry[0]))
-        ordered = sorted(entries, key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
+        entries = list(self.repository.tree_blobs(self.revision))
+        ordered = sorted((entry for entry in entries if is_python_source(entry[0])),
+                         key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
         for path, mode, object_id, size in ordered:
             inspect = (focused and path.endswith(".py") and self.module_priority(path) < 2
                        and indexed < MAX_INDEX_FILES and size <= remaining)
@@ -226,6 +233,10 @@ class ReviewSource:
             candidates[path] = (lines, probes)
 
         self._select_modules(candidates, decisions, limit)
+        if focused and self.documented:
+            self.examples = DocumentedExamples(self.modules)
+            if self.examples.targets:
+                self.examples.load(self.repository, entries)
 
     @staticmethod
     def _skip_reason(path, mode, size, full):
@@ -508,6 +519,51 @@ class ReviewSource:
             chunk.probe = probe
             yield chunk
 
+    def _documented_batches(self, units, slots):
+        """Spend spare requests only on examples with a reproducible literal result."""
+        if self.examples is None or slots <= 0:
+            return
+        trees = {}
+        for _, chunk, _ in units:
+            path = chunk.path
+            target = (path, chunk.start)
+            examples = self.examples.examples.get(target)
+            if not examples:
+                continue
+            if path not in trees:
+                trees[path] = _parse(self.modules[path])
+            visible = {row["line"] for row in chunk.excerpts if not row["truncated"]}
+            for example in examples[:32]:
+                fact = literal_example_fact(trees[path], chunk.start, visible, example.expression, example.setup)
+                if fact is None:
+                    continue
+                if not example.option and not differs(fact["actual"], example.expected,
+                                                       doctest_output=example.kind == "doctest"):
+                    continue
+                lines = self.examples.modules[example.path]
+                support = ReviewChunk(example.path, excerpt_lines(lines, example.start, example.end))
+                parts = [chunk]
+                if example.path == path:
+                    parts.append(support)
+                if example.option:
+                    parts.append(ReviewChunk(path, excerpt_lines(lines, example.option.caller, example.option.caller)))
+                primary = PackedReviewChunk(path, parts)
+                batch = {path: primary}
+                if support.path != path:
+                    batch[support.path] = support
+                if (compact_size(batch) > MAX_CHUNK_BYTES // 3
+                        or any(row["truncated"] for item in batch.values() for row in item.excerpts)):
+                    continue
+                primary.example = example
+                primary.fact = fact
+                primary.implementation = chunk
+                primary.documented_target = target
+                yield batch
+                slots -= 1
+                break
+            if not slots:
+                break
+
     def focused_batches(self, limit):
         """Prioritize bounded executable scope with explicit call-site behavior."""
         units, definitions, dependencies, documentation = self._focused_units(limit)
@@ -549,8 +605,16 @@ class ReviewSource:
             if chunk is None:
                 break
             covered_paths.add(chunk.path)
+            batches += 1
             scheduled.add((chunk.path, chunk.start, chunk.end))
             yield {chunk.path: chunk}
+
+        # Use spare slots without displacing the normal review windows.
+        slots = min(limit // 4, limit - batches)
+        for batch in self._documented_batches(units, slots):
+            scheduled.update((item.path, span["start_line"], span["end_line"])
+                             for item in batch.values() for span in item.locations())
+            yield batch
 
         for path, first, last in self._uncovered_ranges(scheduled):
             self.skipped.append({"path": path, "start_line": first, "end_line": last,
@@ -720,6 +784,9 @@ class PythonReview:
 
     def _request_batch(self, run, batch, probe, payload, compact_source, fact_index, instructions):
         provider = run.provider
+        primary = next(iter(batch.values()))
+        if primary.example:
+            return self._compare_example(run, primary)
         if probe:
             operation = run.source.modules[probe.path][probe.line - 1]
             items = probe.review(provider, payload, operation)
@@ -740,9 +807,65 @@ class PythonReview:
         )
         return ReviewFindings.candidates(response)
 
+    @staticmethod
+    def _compare_example(run, primary):
+        example, implementation = primary.example, primary.implementation
+        fact = primary.fact
+        line, expected = fact["line"], example.expected
+        source_lines = run.source.modules[primary.path]
+        doc_start, doc_end = run.source.examples.docstrings.get(primary.documented_target, (None, implementation.start))
+        visible = {row["line"] for row in implementation.excerpts}
+        if example.option:
+            expected = example.option.expected_value(
+                run.provider, example.expression, fact["actual"],
+                "\n".join(source_lines[implementation.start - 1:implementation.end]),
+                "\n".join(source_lines[doc_start - 1:doc_end]),
+            )
+            if expected is None:
+                return []
+        else:
+            payload = {
+                "implementation": implementation.prompt_payload(True),
+                **({"setup": example.setup} if example.setup else {}),
+                "expression": example.expression, "literal_result": fact, "expected": expected,
+            }
+            response = run.provider.request_structured(
+                payload, COMPARE_EXAMPLE, EXAMPLE_FIELDS, compact_json=True, max_output=240,
+            )
+            if not isinstance(response, dict) or response.keys() != EXAMPLE_FIELDS.keys():
+                raise ValueError("Invalid documented behavior comparison.")
+            selected = response["line"]
+            if (type(selected) is int and selected in visible and selected > doc_end
+                    and implementation_line(source_lines, selected)):
+                line = selected
+        first = line
+        while (first - 1 in visible and first - 1 > doc_end and line - first < 2
+               and source_lines[first - 2].strip() and not source_lines[first - 2].lstrip().startswith("#")):
+            first -= 1
+        citations = [
+            {"path": primary.path, "start_line": first, "end_line": line},
+            {"path": example.path, "start_line": example.start, "end_line": example.end},
+        ]
+        if example.option:
+            citations.append({"path": example.path, "start_line": example.option.caller, "end_line": example.option.caller})
+        return [{
+            "title": "Implementation disagrees with the repository example",
+            "explanation": example.explain(expected, fact["actual"], source_lines[line - 1]),
+            "assumptions": [], "confidence": "medium", "scanner_fingerprint": None,
+            "citations": citations,
+        }]
+
     def _accept(self, run, item, batch, primaries, scanner_context):
-        probe = next(iter(batch.values())).probe
+        primary = next(iter(batch.values()))
+        probe = primary.probe
         candidate = run.findings.validate_candidate(item, batch)
+        if primary.example:
+            cite = candidate["citations"][0]
+            line = cite["start_line"]
+            if (not any(row["line"] == line and not row["truncated"] for row in primary.implementation.excerpts)
+                    or not implementation_line(run.source.modules[primary.path], line)):
+                raise ValueError("Documented behavior comparison requires a visible implementation line.")
+            candidate["basis"] = "documented_behavior"
         if self.functional_only and not probe:
             site = candidate["citations"][0]
             if not implementation_line(run.source.modules[site["path"]], site["start_line"]):
@@ -762,10 +885,11 @@ class PythonReview:
 
     def review_checkout(self, repository, revision, model, max_modules, scan=None, *, provider=None,
                         structured=False, evidence=False, focused_limit=None, decision_criteria=False,
-                        compact_source=False, source_facts=True, compare_abstentions=False):
+                        compact_source=False, source_facts=True, compare_abstentions=False, documented=False):
         findings = ReviewFindings(scan, revision)
         source = ReviewSource(
             repository, revision, functional=self.functional_only, full_probe_context=compare_abstentions,
+            documented=documented,
         )
         focused = focused_limit is not None
         source.load(max_modules, focused=focused)
@@ -792,18 +916,19 @@ class PythonReview:
             if transport_failed:
                 source.skipped.extend(skipped_locations(batch, "review_stopped"))
                 continue
+            primary = next(iter(batch.values()))
             try:
                 if number == 1:
                     provider.require_local_model()
-                primary = next(iter(batch.values()))
-                scanner_context = [] if primary.probe else findings.scanner_context(batch)
+                scanner_context = [] if primary.probe or primary.example else findings.scanner_context(batch)
                 payload = {"revision": revision, "modules": [c.prompt_payload(compact_source) for c in batch.values()],
                            "scanner_findings": scanner_context}
                 items = self._request_batch(run, batch, primary.probe, payload, compact_source, fact_index, instructions)
             except ValueError as error:
                 failure = failure or {"batch": number, "diagnostic": str(error)}
                 source.skipped.extend(skipped_locations(batch, "batch_failed"))
-                transport_failed = not (self.functional_only and isinstance(error, ResponseLimitError))
+                transport_failed = not (isinstance(error, ResponseLimitError)
+                                        and (self.functional_only or primary.example))
                 continue
 
             accepted = 0
