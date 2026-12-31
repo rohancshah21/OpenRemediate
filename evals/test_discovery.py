@@ -46,7 +46,12 @@ class EvidenceCheckTest(unittest.TestCase):
             {"kind": "scanner"}, source,
         ]}]}
         provider = Mock()
-        provider.request_structured.return_value = {"verdict": "contradicted", "reason": "Line 11 escapes the output."}
+        provider.request_structured.return_value = {
+            "reason": "Line 11 escapes the output.",
+            "premises": [{"claim": "The output is unescaped.", "status": "refuted", "references": [
+                {"path": "client.py", "line": 11, "quote": "html.escape(message)"},
+            ]}],
+        }
         with patch("openremediate.findings.context.ContextBuilder._committed_lines",
                    return_value=["# line"] * 10 + ["output = html.escape(message)"]) as committed:
             checked = check_evidence(report, "repo", provider)
@@ -56,3 +61,7 @@ class EvidenceCheckTest(unittest.TestCase):
         self.assertEqual(checked["findings"][0]["sources"][1]["evidence_check"]["verdict"], "contradicted")
         self.assertNotIn("evidence_check", source)
         self.assertEqual(checked["findings"][0]["sources"][0], {"kind": "scanner"})
+        provider.request_structured.return_value["premises"][0]["references"][0]["quote"] = "never sent"
+        with patch("openremediate.findings.context.ContextBuilder._committed_lines", return_value=["# line"] * 11):
+            rejected = check_evidence(report, "repo", provider)
+        self.assertEqual(rejected["findings"][0]["sources"][1]["evidence_check"]["verdict"], "not_checked")
