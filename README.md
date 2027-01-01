@@ -1,8 +1,8 @@
 # OpenRemediate
 
-**Review Python repositories, propose patches with local AI, and verify fixes before opening a pull request.**
+**Give a Python project a second pair of eyes.**
 
-Start with a Git URL, a local checkout, or a reported issue. OpenRemediate uses Semgrep for static analysis and Ollama for local code review and patch generation. No paid model API key is required.
+Start with a repository URL, a local checkout, or an issue you’ve been meaning to fix. OpenRemediate uses Semgrep and a local Ollama model to surface potential problems and show you the code behind each finding. When something looks worth fixing, you can ask for a patch, see how it holds up in a disposable checkout, and share the results in a draft pull request when you’re ready. All AI runs on your machine, with no paid API key required.
 
 ## Quickstart
 
