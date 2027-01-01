@@ -183,6 +183,7 @@ class DocumentedExamples:
         self.modules = dict(modules)
         self.examples = defaultdict(list)
         self.targets = defaultdict(set)
+        self.constructors = defaultdict(set)
         self.docstrings = {}
         exports = []
         for path, lines in modules.items():
@@ -197,6 +198,9 @@ class DocumentedExamples:
             for node in tree.body:
                 definitions = [((), node)] if isinstance(node, FUNCTIONS) else []
                 if isinstance(node, ast.ClassDef):
+                    for name in names:
+                        if name:
+                            self.constructors[(*name, node.name)].add((path, node.lineno))
                     definitions = [((node.name,), method) for method in node.body if isinstance(method, FUNCTIONS)]
                 for owner, function in definitions:
                     target = (path, _first_line(function))

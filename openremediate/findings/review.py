@@ -22,6 +22,7 @@ from .evidence import check_evidence
 from .evidence_index import EvidenceIndex
 from .example_facts import literal_example_fact
 from .package_inventory import production_paths
+from .property_runner import discover_properties
 from .records import object_schema
 from .related import Module, _first_line, _parse, excerpt_lines, module_names
 from .source_facts import SOURCE_FACT_GUIDANCE, SourceFacts
@@ -597,8 +598,7 @@ class ReviewSource:
                 break
 
     def _assignments(self, units, definitions, scheduled):
-        """Prefer independent examples, then distribute remaining work across APIs."""
-        examples = self.examples.unresolved if self.examples else {}
+        """Keep independent caller evidence eligible alongside executable checks."""
         callers = {}
         for _, caller, references in units:
             for name, line in references:
@@ -606,25 +606,16 @@ class ReviewSource:
                 if len(targets) == 1 and caller.path != targets[0].path:
                     callers.setdefault(targets[0], (caller.path, line))
 
-        def priority(unit):
-            _, chunk, _ = unit
-            return not examples.get((chunk.path, chunk.start)), chunk not in callers
-
-        for _, chunk, references in sorted(units, key=priority):
-            key = chunk.path, chunk.start
-            if key in scheduled:
-                continue
-            example = min(examples.get(key, ()), key=lambda e: (bool(e.setup), len(e.expression)), default=None)
-            if not example and examples:
+        for _, chunk, references in sorted(units, key=lambda unit: unit[1] not in callers):
+            if (chunk.path, chunk.start) in scheduled:
                 continue
             group = self._with_helpers(chunk, references, definitions)
-            if not example and chunk in callers:
+            if chunk in callers:
                 path, line = callers[chunk]
                 lines = self.modules[path]
                 if path not in group:
                     group[path] = ReviewChunk(path, excerpt_lines(lines, max(1, line - 2), min(len(lines), line + 2)))
-            # The repository owns the oracle. Do not send the test assertion with the question.
-            yield Assignment(chunk, example), group
+            yield Assignment(chunk), group
 
     def api_batches(self):
         units, definitions, _, _ = self._focused_units(None)
@@ -845,6 +836,10 @@ class PythonReview:
 
     @staticmethod
     def add_arguments(parser):
+        parser.epilog = (
+            "URL reviews are read-only by default. Set OPENREMEDIATE_PROPERTY_IMAGE to an approved local "
+            "Docker image ID (sha256) to execute repository code and offline builds in network-disabled containers."
+        )
         parser.add_argument("checkout", help="Local checkout or HTTPS repository URL for API correctness review")
         parser.add_argument("--model", help="Installed local Ollama tag (URL default: qwen2.5-coder:7b)")
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
@@ -1060,6 +1055,7 @@ class PythonReview:
                                        "reason": "not_selected_for_focused_review"})
         skipped_paths = {item["path"] for item in source.skipped if item["reason"] != "empty_module"}
         incomplete_paths = sorted(skipped_paths | truncated_paths)
+        properties = discover_properties(source, provider, findings) if assigned else []
         report = {
             "coverage": {"status": "incomplete" if incomplete_paths else "complete" if reviewed else "no_source",
                          "paths_with_gaps": incomplete_paths},
@@ -1075,6 +1071,7 @@ class PythonReview:
         if evidence and reviewed:
             report = check_evidence(report, repository, provider, source_facts=source_facts)
         if assigned:
+            report["property_checks"] = properties
             report["behavior_checks"] = source.plan.records
             report["coverage"].update(source.plan.coverage())
             report["behavior_evidence"] = source.examples.summary()

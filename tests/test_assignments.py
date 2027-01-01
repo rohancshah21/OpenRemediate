@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from openremediate.findings.assignments import Assignment, AssignmentPlan
-from openremediate.findings.documented import Example
 from openremediate.findings.related import excerpt_lines
 from openremediate.findings.review import ReviewChunk, ReviewSource
 
@@ -14,16 +13,13 @@ class AssignmentTests(unittest.TestCase):
     def setUp(self):
         self.lines = ["def transform(x):", "    return x * 2"]
         self.chunk = ReviewChunk("api.py", excerpt_lines(self.lines, 1, 2))
-        self.example = Example("tests/test_api.py", 4, 4, "assertion", "transform(3)", "6")
         self.modules = {"api.py": self.lines}
         self.answer = {"input": "3", "actual": "6", "expected": "7", "line": 2, "contract_line": 1}
 
-    def test_oracle_is_owned_by_the_repository(self):
-        job = Assignment(self.chunk, self.example)
-        self.assertEqual(job.prediction("6"), {"prediction": "6", "status": "predicted_match"})
-        self.assertEqual(job.prediction("7"), {"prediction": "7", "status": "needs_confirmation"})
-        self.assertEqual(job.prediction(None), {"status": "abstained"})
-        self.assertEqual(job.prediction("unknown"), {"status": "invalid"})
+    def test_scalar_predictions_do_not_become_findings(self):
+        job = Assignment(self.chunk)
+        for value in ("6", "7", "RuntimeError"):
+            self.assertEqual(job.evaluate(value, self.modules), ("invalid", None))
 
     def test_missing_or_bad_ids_do_not_shift_other_answers(self):
         plan = AssignmentPlan(3)

@@ -9,6 +9,7 @@ from .context import MAX_SOURCE_BYTES, blob_lines
 from .documented import FUNCTIONS, DocumentedExamples, Example
 from .example_facts import literal_example_fact
 from .input_bindings import cases, fixtures
+from .properties import document_relations, relations
 from .related import Module, _dotted, _is_test_path, _parse
 
 
@@ -17,6 +18,10 @@ class EvidenceIndex(DocumentedExamples):
 
     def __init__(self, modules):
         super().__init__(modules)
+        self.relations = {}
+        self.callables = {**self.constructors, **self.targets}
+        for name in self.constructors.keys() & self.targets.keys():
+            self.callables.pop(name)
         self.inventory = Counter()
         self.files = Counter()
         self.support = Counter()
@@ -71,6 +76,8 @@ class EvidenceIndex(DocumentedExamples):
             shadowed.update(n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
             bindings = {k: v for k, v in bindings.items() if k[0] not in shadowed}
             for statements in cases(fn, local):
+                for relation in relations(path, statements, bindings, self.callables):
+                    self.relations.setdefault(relation.key, relation)
                 yield from self._raises(path, statements, bindings)
                 yield from self._identity_examples(path, statements, bindings)
                 for example, body in self._assertions(path, statements):
@@ -93,6 +100,9 @@ class EvidenceIndex(DocumentedExamples):
                 self.rejected["empty_or_binary"] += 1
                 continue
             self.files[kind] += 1
+            if kind == "documents":
+                for relation in document_relations(path, lines, self.callables):
+                    self.relations.setdefault(relation.key, relation)
             for linked in extract(path, lines):
                 if linked:
                     self.support[kind] += 1

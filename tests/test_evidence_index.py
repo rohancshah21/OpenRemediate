@@ -1,11 +1,8 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from openremediate.findings.assignments import Assignment, AssignmentPlan
 from openremediate.findings.evidence_index import EvidenceIndex
-from openremediate.findings.related import excerpt_lines
-from openremediate.findings.review import ReviewChunk
+from openremediate.findings.review import ReviewSource
 
 
 class EvidenceIndexTests(unittest.TestCase):
@@ -70,16 +67,15 @@ def test_invalid():
 def test_answer():
     assert double(7) == 14
 """}, "def double(x):\n    return transform(x)")
-        lines = index.modules["library.py"]
-        chunk = ReviewChunk("library.py", excerpt_lines(lines, 1, len(lines)))
-        jobs = [Assignment(chunk, e) for e in index.unresolved["library.py", 1]]
-        provider = Mock()
-        provider.request_structured.return_value = {"q1": "ValueError", "q2": "15"}
-        plan = AssignmentPlan(len(jobs))
-        self.assertEqual(plan.review(SimpleNamespace(provider=provider), jobs, {}), [])
-        self.assertEqual([r["status"] for r in plan.records], ["predicted_match", "needs_confirmation"])
-        self.assertNotIn("expected", provider.request_structured.call_args.args[0]["checks"]["q2"])
-        self.assertEqual(plan.records[1]["evidence"]["expected"], "14")
+        self.assertEqual(len(index.unresolved["library.py", 1]), 2)
+        source = ReviewSource(None, "pinned", functional=True)
+        source.examples = index
+        source.modules = {"library.py": index.modules["library.py"]}
+        batch, _ = next(source.api_batches())
+        job, = next(iter(batch.values())).assignments
+        self.assertEqual(job.prompt(), {"path": "library.py", "function_line": 1})
+        self.assertFalse(index.relations)
+        self.assertFalse(index.mismatches)
 
     def test_identity_is_stricter_than_equality(self):
         index = self.index({"tests/test_api.py": """
