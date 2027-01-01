@@ -76,6 +76,11 @@ class Example:
     setup: str = ""
     option: OptionUse | None = None
 
+    def disagrees(self, actual):
+        if self.kind == "identity":
+            return literal(actual) is not literal(self.expected)
+        return differs(actual, self.expected, doctest_output=self.kind == "doctest")
+
     def explain(self, expected, actual, line):
         subject = self.expression
         if self.option:

@@ -13,11 +13,13 @@ from openremediate.repository import GitRepository
 from openremediate.scope import is_python_source, python_path
 
 from . import related
+from .assignments import Assignment, AssignmentPlan
 from .behavior import BehaviorProbe
 from .context import ScanReport, blob_lines, bounded_text
 from .contracts import Contract, compare_behavior, function_span, review_examples
-from .documented import COMPARE_EXAMPLE, EXAMPLE_FIELDS, DocumentedExamples, differs
+from .documented import COMPARE_EXAMPLE, EXAMPLE_FIELDS, DocumentedExamples
 from .evidence import check_evidence
+from .evidence_index import EvidenceIndex
 from .example_facts import literal_example_fact
 from .package_inventory import production_paths
 from .records import object_schema
@@ -77,6 +79,7 @@ RESPONSE_PROPERTIES = {
 
 
 class ReviewChunk:
+    assignments = None
     probe = None
     example = None
 
@@ -184,6 +187,7 @@ def packed_focused_batches(batches):
 
 class ReviewSource:
     def __init__(self, repository, revision, *, functional=False, full_probe_context=False, documented=False):
+        self.plan = None
         self.functional = functional
         self.full_probe_context = functional or full_probe_context
         self.documented = documented
@@ -218,8 +222,9 @@ class ReviewSource:
                 self.skipped.append({"path": path, "reason": "outside_package"})
                 continue
             inspect = (focused and path.endswith(".py") and self.module_priority(path) < 2
-                       and indexed < MAX_INDEX_FILES and size <= remaining)
-            reason = self._skip_reason(path, mode, size, len(candidates) >= limit and not inspect)
+                       and (limit is None or (indexed < MAX_INDEX_FILES and size <= remaining)))
+            full = not inspect and (limit is None or len(candidates) >= limit)
+            reason = self._skip_reason(path, mode, size, full)
             if reason:
                 self.skipped.append({"path": path, "reason": reason})
                 continue
@@ -239,8 +244,8 @@ class ReviewSource:
 
         self._select_modules(candidates, decisions, limit)
         if focused and self.documented:
-            self.examples = DocumentedExamples(self.modules)
-            if self.examples.targets:
+            self.examples = (EvidenceIndex if self.functional else DocumentedExamples)(self.modules)
+            if self.functional or self.examples.targets:
                 self.examples.load(self.repository, entries)
 
     @staticmethod
@@ -494,7 +499,7 @@ class ReviewSource:
 
     def _api_windows(self, units, windows, limit):
         """Give distinct production modules a turn before returning to the same API."""
-        covered = {probe.path for probe in self.probes[:min(MAX_PROBES, limit // 3)]}
+        covered = {probe.path for probe in self._selected_probes(limit)}
         by_path = defaultdict(list)
         for unit in [*windows, *units]:
             _, chunk, _ = unit
@@ -526,8 +531,11 @@ class ReviewSource:
                 batch = complete
         return batch
 
+    def _selected_probes(self, limit):
+        return self.probes[:MAX_PROBES if limit is None else min(MAX_PROBES, limit // 3)]
+
     def _probe_chunks(self, limit):
-        for probe in self.probes[:min(MAX_PROBES, limit // 3)]:
+        for probe in self._selected_probes(limit):
             lines = self.modules[probe.path]
             ranges = probe.ranges
             if self.full_probe_context:
@@ -548,18 +556,21 @@ class ReviewSource:
         for _, chunk, _ in units:
             path = chunk.path
             target = (path, chunk.start)
-            examples = self.examples.examples.get(target)
-            if not examples:
-                continue
-            if path not in trees:
-                trees[path] = _parse(self.modules[path])
             visible = {row["line"] for row in chunk.excerpts if not row["truncated"]}
-            for example in examples[:32]:
-                fact = literal_example_fact(trees[path], chunk.start, visible, example.expression, example.setup)
-                if fact is None:
+            if isinstance(self.examples, EvidenceIndex):
+                pairs = self.examples.mismatches.get(target, ())
+            else:
+                examples = self.examples.examples.get(target)
+                if not examples:
                     continue
-                if not example.option and not differs(fact["actual"], example.expected,
-                                                       doctest_output=example.kind == "doctest"):
+                if path not in trees:
+                    trees[path] = _parse(self.modules[path])
+                pairs = ((e, literal_example_fact(trees[path], chunk.start, visible, e.expression, e.setup))
+                         for e in examples[:32])
+            for example, fact in pairs:
+                if fact is None or fact["line"] not in visible:
+                    continue
+                if not example.option and not example.disagrees(fact["actual"]):
                     continue
                 lines = self.examples.modules[example.path]
                 support = ReviewChunk(example.path, excerpt_lines(lines, example.start, example.end))
@@ -584,6 +595,58 @@ class ReviewSource:
                 break
             if not slots:
                 break
+
+    def _assignments(self, units, definitions, scheduled):
+        """Prefer independent examples, then distribute remaining work across APIs."""
+        examples = self.examples.unresolved if self.examples else {}
+        callers = {}
+        for _, caller, references in units:
+            for name, line in references:
+                targets = definitions.get(name, ())
+                if len(targets) == 1 and caller.path != targets[0].path:
+                    callers.setdefault(targets[0], (caller.path, line))
+
+        def priority(unit):
+            _, chunk, _ = unit
+            return not examples.get((chunk.path, chunk.start)), chunk not in callers
+
+        for _, chunk, references in sorted(units, key=priority):
+            key = chunk.path, chunk.start
+            if key in scheduled:
+                continue
+            example = min(examples.get(key, ()), key=lambda e: (bool(e.setup), len(e.expression)), default=None)
+            if not example and examples:
+                continue
+            group = self._with_helpers(chunk, references, definitions)
+            if not example and chunk in callers:
+                path, line = callers[chunk]
+                lines = self.modules[path]
+                if path not in group:
+                    group[path] = ReviewChunk(path, excerpt_lines(lines, max(1, line - 2), min(len(lines), line + 2)))
+            # The repository owns the oracle. Do not send the test assertion with the question.
+            yield Assignment(chunk, example), group
+
+    def api_batches(self):
+        units, definitions, _, _ = self._focused_units(None)
+        self.plan = AssignmentPlan(len(units))
+        scheduled = set()
+        for chunk in self._probe_chunks(None):
+            scheduled.add((chunk.path, chunk.start))
+            yield {chunk.path: chunk}, {chunk.path}
+        for batch in self._documented_batches(units, MAX_PROBES):
+            primary = next(iter(batch.values()))
+            scheduled.add(primary.documented_target)
+            yield batch, {primary.path}
+        groups = self._assignments(units, definitions, scheduled)
+        for page in self.plan.pages(groups):
+            chunks = defaultdict(list)
+            for _, group in page:
+                for path, chunk in group.items():
+                    chunks[path].append(chunk)
+            batch = {path: PackedReviewChunk(path, parts) for path, parts in chunks.items()}
+            primary = next(iter(batch.values()))
+            primary.assignments = [job for job, _ in page]
+            yield batch, {job.chunk.path for job in primary.assignments}
 
     def focused_batches(self, limit):
         """Prioritize bounded executable scope with explicit call-site behavior."""
@@ -787,7 +850,7 @@ class PythonReview:
         parser.add_argument("--report", type=Path, help="Optional clean scan report from the same checkout root")
         PythonReview.add_layout_arguments(parser, "Review prioritized functions and module-level statements")
         parser.add_argument("--revision", help="Full Git commit SHA (default: HEAD)")
-        parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=12, metavar="1-32")
+        parser.add_argument("--max-modules", type=int, choices=range(1, 33), default=None, metavar="1-32")
 
     @staticmethod
     def add_layout_arguments(parser, focused_help):
@@ -809,7 +872,7 @@ class PythonReview:
         revision = repository.output("rev-parse", "--verify", f"{args.revision or 'HEAD'}^{{commit}}")
         if args.revision is not None and revision != args.revision:
             raise ValueError("Requested revision is not a commit.")
-        return self.review_checkout(repository, revision, args.model, args.max_modules, args.report,
+        return self.review_checkout(repository, revision, args.model, args.max_modules or 12, args.report,
                                     structured=args.structured_context, evidence=args.check_evidence,
                                     focused_limit=12 if args.focused_context else None, decision_criteria=args.focused_context,
                                     compact_source=args.focused_context)
@@ -827,6 +890,8 @@ class PythonReview:
                 if reason:
                     items = probe.candidate(reason)
             return items
+        if self.functional_only and primary.assignments:
+            return run.source.plan.review(run, primary.assignments, payload)
         if self.functional_only:
             try:
                 return review_examples(provider, payload)
@@ -916,7 +981,7 @@ class PythonReview:
                 "reason": "The claim cites supporting code without citing the primary operation.",
                 "primary": next(path for path in batch if path in primaries), "candidate": candidate,
             })
-        elif self.functional_only and not (probe or primary.example) and run.focused_limit and run.questions is not None:
+        elif self.functional_only and not (probe or primary.example) and run.questions is not None:
             self._check_example(candidate, run.source, run.provider, run.findings, run.questions)
         else:
             run.findings.merge([candidate], scanner_context, run.provider.model)
@@ -929,7 +994,8 @@ class PythonReview:
             repository, revision, functional=self.functional_only, full_probe_context=compare_abstentions,
             documented=documented,
         )
-        focused = focused_limit is not None
+        assigned = self.functional_only and documented
+        focused = assigned or focused_limit is not None
         source.load(max_modules, focused=focused)
         provider = provider or OllamaProvider(model)
         reviewed, rejected = [], []
@@ -938,9 +1004,12 @@ class PythonReview:
             source, provider, findings, [] if decision_criteria and focused else None, focused_limit,
             self.functional_only or compare_abstentions,
         )
-        batches = source.focused_batches(focused_limit) if focused else source.batches(structured=structured)
-        batches = (packed_focused_batches(batches) if focused and compact_source
-                   else ((batch, {next(iter(batch))}) for batch in batches))
+        if assigned:
+            batches = source.api_batches()
+        else:
+            units = source.focused_batches(focused_limit) if focused else source.batches(structured=structured)
+            batches = (packed_focused_batches(units) if focused and compact_source
+                       else ((batch, {next(iter(batch))}) for batch in units))
         instructions = "".join((
             INSTRUCTIONS,
             "\nUse module_imports as background. Cite only lines in excerpts." if structured else "",
@@ -984,6 +1053,11 @@ class PythonReview:
                 truncated_paths.update(chunk.path for chunk in batch.values()
                                        if any(line["truncated"] for line in chunk.excerpts))
                 reviewed.extend(batch_locations(batch, batch=number))
+        if assigned:
+            spans = {(r["path"], r["start_line"], r["end_line"]) for r in reviewed}
+            for path, first, last in source._uncovered_ranges(spans):
+                source.skipped.append({"path": path, "start_line": first, "end_line": last,
+                                       "reason": "not_selected_for_focused_review"})
         skipped_paths = {item["path"] for item in source.skipped if item["reason"] != "empty_module"}
         incomplete_paths = sorted(skipped_paths | truncated_paths)
         report = {
@@ -1000,6 +1074,10 @@ class PythonReview:
         }
         if evidence and reviewed:
             report = check_evidence(report, repository, provider, source_facts=source_facts)
+        if assigned:
+            report["behavior_checks"] = source.plan.records
+            report["coverage"].update(source.plan.coverage())
+            report["behavior_evidence"] = source.examples.summary()
         if self.functional_only and focused:
             production = {path for path in source.production if path.endswith(".py")}
             seen = {item["path"] for item in reviewed} & production
@@ -1031,7 +1109,7 @@ class FunctionalReview(PythonReview):
         path, line = site["path"], site["start_line"]
         lines = source.modules[path]
         span = function_span(lines, line)
-        if not span or not span[0] <= support["start_line"] <= span[1]:
+        if not span or support["path"] != path or not span[0] <= support["start_line"] <= span[1]:
             reason = "Cannot check the example and its contract in one bounded function."
         else:
             chunk = ReviewChunk(path, excerpt_lines(lines, *span))

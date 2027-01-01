@@ -56,6 +56,16 @@ class URLReviewTest(unittest.TestCase):
         self.assertGreaterEqual(review["coverage"]["production_files_seen"], 10)
         self.assertTrue(all(item["path"].startswith("library/") for item in review["reviewed_modules"]))
 
+    def test_indexes_beyond_twelve_and_accounts_for_missing_answers(self):
+        files = {f"src/library/m{i}.py": "def f(x): return x" for i in range(20)}
+        files["src/library/__init__.py"] = ""
+        review = self.review(files, lambda *args, **kwargs: {})
+        checks = review["behavior_checks"]
+        self.assertEqual(len({c["path"] for c in checks}), 20)
+        self.assertEqual(len({c["id"] for c in checks}), 20)
+        self.assertEqual({c["status"] for c in checks}, {"unanswered"})
+        self.assertFalse(review["findings"])
+
     def test_preserves_three_citations_for_documented_option(self):
         code = """parser.add_argument('--width', help='Use --width=wide for 80 columns.')
 def columns(width):
@@ -73,6 +83,31 @@ width = columns(opts.width)
         finding, = report["findings"]
         candidate = finding["sources"][0]["candidate"]
         self.assertEqual([item["start_line"] for item in candidate["citations"]], [4, 1, 5])
+
+    def test_public_review_compares_a_pinned_parameter_row(self):
+        files = {
+            "api.py": "def twice(x):\n    return x * 2",
+            "tests/test_api.py": """from api import twice
+import pytest
+@pytest.mark.parametrize("arg,expected", [(1, 2), (2, 5)])
+def test_twice(arg, expected):
+    assert twice(arg) == expected
+""",
+        }
+
+        def answer(payload, instructions, fields, **kwargs):
+            if "literal_result" in payload:
+                self.assertEqual(payload["literal_result"]["actual"], "4")
+                return {"line": 2, "trace": "2 * 2", "status": "known", "actual": "4"}
+            return {key: None for key in fields}
+
+        report = self.review(files, answer)
+        self.assertEqual(report["behavior_evidence"]["static_results"], {"matched": 1, "discrepancy": 1})
+        finding, = report["findings"]
+        source = finding["sources"][0]["candidate"]
+        self.assertEqual(source["basis"], "documented_behavior")
+        self.assertEqual(source["citations"][1]["path"], "tests/test_api.py")
+        self.assertIn("expected 5", source["explanation"])
 
     def test_rejects_revision_drift_before_model(self):
         with (patch.object(PublicGitSource, "fetch", return_value=(None, "1" * 40)),

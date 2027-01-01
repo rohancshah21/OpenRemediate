@@ -7,7 +7,6 @@ from pathlib import PurePosixPath
 
 from openremediate.scope import PYTHON_SUFFIXES
 
-MAX_MANIFESTS = 32
 MAX_MANIFEST_BYTES = 128 * 1024
 SUPPORT = re.compile(r"(?:^|[_-])(?:docs?|tests?|testing|examples?|tutorials?|benchmarks?|demos?)(?:$|[_-])")
 BUILD_DIRS = {"build", "dist", "venv", "__pycache__", "site-packages"}
@@ -89,10 +88,10 @@ def production_paths(repository, entries):
         groups[project].add(path.relative_to(project))
 
     selected = set()
-    for index, project in enumerate(sorted(groups, key=lambda p: (len(p.parts), p))):
+    for project in sorted(groups, key=lambda p: (len(p.parts), p)):
         blob, size = manifests.get(project, (None, 0))
         config = {}
-        if blob and index < MAX_MANIFESTS and size <= MAX_MANIFEST_BYTES:
+        if blob and size <= MAX_MANIFEST_BYTES:
             metadata = repository.output("cat-file", "blob", blob)
             try:
                 config = tomllib.loads(metadata)

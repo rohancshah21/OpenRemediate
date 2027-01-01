@@ -85,7 +85,7 @@ class ReviewCommand(PythonReview):
                 raise ValueError("Fetched checkout does not match the pinned revision.")
             review, code = FunctionalReview().review_checkout(
                 repository, revision, args.model or "qwen2.5-coder:7b", args.max_modules,
-                focused_limit=12, decision_criteria=True, compact_source=True, documented=True,
+                decision_criteria=True, compact_source=True, documented=True,
             )
         return {
             "schema_version": 2, "source": {"url": source.url, "ref": source.ref},
