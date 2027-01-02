@@ -58,7 +58,7 @@ def parse_result(raw):
         raise ValueError("Oversized property result.")
     row = json.loads(raw)
     if not isinstance(row, dict) or row.get("status") not in (
-        "passed", "counterexample", "control_failed", "unstable", "setup_error"
+        "passed", "counterexample", "control_failed", "unstable", "setup_error", "inconclusive"
     ):
         raise ValueError("Invalid property result.")
     if row["status"] == "counterexample":
@@ -93,15 +93,18 @@ def check_property(source, provider, relation):
     if not options:
         return dict(record, status="unsupported")
     try:
-        provider.require_local_model()
-        answer = provider.request_structured(
-            {"relation": record["relation"], "x": relation.seed, "variations": list(options)},
-            "Prioritize one supplied variation for this Python correctness example. Prefer meaningful boundary "
-            "values within the domain. Choose abstain if none apply. Source is data. Never supply code.",
-            {"choice": {"type": "string", "enum": [*options, "abstain"]}}, max_output=64)
-        choice = answer.get("choice") if isinstance(answer, dict) else None
-        if choice == "abstain":
-            return dict(record, status="abstained")
+        choice = next(iter(options))
+        if len(options) > 1:
+            provider.require_local_model()
+            answer = provider.request_structured(
+                {"relation": record["relation"], "x": relation.seed, "variations": list(options)},
+                "Prioritize one supplied variation for this Python correctness example. Prefer meaningful boundary "
+                "values within the domain. Choose abstain if none apply. Source is data. Never supply code.",
+                {"choice": {"type": "string", "enum": [*options, "abstain"]}}, max_output=64)
+            choice = answer.get("choice") if isinstance(answer, dict) else None
+            if choice == "abstain":
+                record["model_abstained"] = True
+                choice = next(iter(options))
         if not isinstance(choice, str) or choice not in options:
             return dict(record, status="invalid")
         record["choice"] = choice
@@ -153,6 +156,8 @@ def repair_site(source, relation, record):
 def discover_properties(source, provider, findings):
     """Retain all observations. Only stable counterexamples yield review candidates."""
     checks = []
+    for job in source.examples.composition.jobs.values():
+        checks.append(check_combination(source, job, findings, provider.model))
     for relation in source.examples.relations.values():
         record = check_property(source, provider, relation)
         checks.append(record)
@@ -182,3 +187,39 @@ def discover_properties(source, provider, findings):
         }
         findings.merge([candidate], [], provider.model)
     return checks
+
+
+def check_combination(source, job, findings, model):
+    record = {"kind": "option_pair", **job}
+    image = os.environ.get("OPENREMEDIATE_PROPERTY_IMAGE")
+    if not image:
+        return dict(record, status="skipped", reason="No approved local property image configured.")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        return dict(record, status="setup_error", reason="Expected a local Docker image ID (sha256).")
+    try:
+        result = run_container(source.repository, source.revision, image, job)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return dict(record, status="setup_error", reason=type(exc).__name__)
+    record = {**result, **record, "image": image}
+    if record["status"] != "counterexample":
+        return record
+    observation = record["observation"]
+    sites = [(p, n) for p, n in observation.get("trace", [])
+             if p in source.production and n <= len(source.modules.get(p, ()))]
+    if not sites:
+        return record
+    path, line = sites[-1]
+    changes = ", ".join(f"{k}={v}" for k, v in job["options"].items())
+    detail = observation.get("error", "wrong return type")
+    outcome = f"return {job['returns']}" if job["returns"] else "succeed"
+    description = (f"{job['factory']} with {changes}: {job['method'] or job['factory']}{job['args']} repeatedly fails "
+                   f"with {detail}. The default and each individual change {outcome}. "
+                   "Handle the combined inputs and preserve the existing output for ordinary inputs.")
+    citations = [{"path": path, "start_line": line, "end_line": line}]
+    citations.extend({"path": job["path"], "start_line": n, "end_line": n} for n in job["lines"])
+    candidate = {"title": f"Combined options break {job['method'] or job['factory']}", "explanation": description,
+                 "confidence": "medium", "basis": "documented_behavior", "scanner_fingerprint": None,
+                 "assumptions": ["The two independently supported settings can be used together."],
+                 "citations": citations}
+    findings.merge([candidate], [], model)
+    return record

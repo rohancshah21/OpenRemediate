@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 
 from openremediate.scope import is_behavior_document
 
+from .composition import CompositionIndex
 from .context import MAX_SOURCE_BYTES, blob_lines
 from .documented import FUNCTIONS, DocumentedExamples, Example
 from .example_facts import literal_example_fact
@@ -18,6 +19,7 @@ class EvidenceIndex(DocumentedExamples):
 
     def __init__(self, modules):
         super().__init__(modules)
+        self.composition = CompositionIndex(modules)
         self.relations = {}
         self.callables = {**self.constructors, **self.targets}
         for name in self.constructors.keys() & self.targets.keys():
@@ -66,6 +68,7 @@ class EvidenceIndex(DocumentedExamples):
         if tree is None:
             self.rejected["parse_error"] += 1
             return
+        self.composition.collect(path, lines, tree)
         local = fixtures(tree)
         imports = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
         for fn in ast.walk(tree):
@@ -76,6 +79,7 @@ class EvidenceIndex(DocumentedExamples):
             shadowed.update(n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
             bindings = {k: v for k, v in bindings.items() if k[0] not in shadowed}
             for statements in cases(fn, local):
+                self.composition.functions.collect(path, statements, bindings, self.composition.jobs)
                 for relation in relations(path, statements, bindings, self.callables):
                     self.relations.setdefault(relation.key, relation)
                 yield from self._raises(path, statements, bindings)

@@ -86,7 +86,7 @@ class PropertyReviewTests(unittest.TestCase):
     def setUp(self):
         self.relation = Relation("guide.rst", 2, 4, ("box.pack", "box.unpack"), (), "[3]")
         self.source = SimpleNamespace(repository=Mock(), revision="pin",
-                                      examples=SimpleNamespace(relations={self.relation.key: self.relation}))
+                                      examples=SimpleNamespace(composition=SimpleNamespace(jobs={}), relations={self.relation.key: self.relation}))
         self.provider = Mock()
 
     @patch.dict(os.environ, {}, clear=True)
@@ -98,13 +98,15 @@ class PropertyReviewTests(unittest.TestCase):
     @patch.dict(os.environ, OPENREMEDIATE_PROPERTY_IMAGE=IMAGE)
     @patch("openremediate.findings.property_runner.run_container")
     def test_only_known_choices_run_and_all_families_remain_eligible(self, runner):
-        for choice, status in (("abstain", "abstained"), ("print(123)", "invalid"), (None, "invalid")):
+        for choice, status in (("print(123)", "invalid"), (None, "invalid")):
             self.provider.request_structured.return_value = {"choice": choice}
             self.assertEqual(check_property(self.source, self.provider, self.relation)["status"], status)
         runner.assert_not_called()
-        self.provider.request_structured.return_value = {"choice": "sequence"}
+        self.provider.request_structured.return_value = {"choice": "abstain"}
         runner.return_value = {"status": "passed"}
-        check_property(self.source, self.provider, self.relation)
+        row = check_property(self.source, self.provider, self.relation)
+        self.assertTrue(row["model_abstained"])
+        self.assertEqual(row["status"], "passed")
         job = runner.call_args.args[-1]
         self.assertEqual(job["variants"][0], "[]")
         self.assertIn("[-129]", job["variants"])
@@ -169,3 +171,42 @@ def unpack(s):
             self.assertEqual((finding["path"], finding["start_line"]), ("box.py", 5))
             self.assertEqual(report["revision"], sha)
             self.assertIn("worktree", api.read_text())
+
+    def test_url_review_checks_option_interactions_without_model_selection(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from cli_support import init_fixture, invoke
+
+        from openremediate.repository import GitRepository
+        from openremediate.workflows.remote import PublicGitSource
+
+        for broken in (True, False):
+            with self.subTest(broken=broken), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "test_api.py").write_text("""from api import render
+def test_reverse():
+    assert render([1], reverse=True) == [1]
+def test_collapse():
+    assert render([1], collapse=True) == [1]
+""")
+                (root / "api.py").write_text(f"""def render(items, *, reverse=False, collapse=False) -> list:
+    if reverse and collapse:
+        return {('[items[1]]' if broken else 'items')}
+    return items
+""")
+                sha = init_fixture(root, ".")
+                with (
+                    patch.object(PublicGitSource, "fetch", return_value=(GitRepository(root), sha)),
+                    patch("openremediate.findings.review.OllamaProvider.require_local_model"),
+                    patch("openremediate.findings.review.OllamaProvider.request_structured", return_value={}),
+                ):
+                    code, out, err = invoke("review", "https://example.org/demo.git")
+                self.assertEqual(code, 0, err)
+                report = json.loads(out)["review"]
+                record, = report["property_checks"]
+                self.assertEqual(record["status"], "counterexample" if broken else "passed", record)
+                self.assertEqual(len(report["findings"]), int(broken))
+                if broken:
+                    self.assertEqual(report["findings"][0]["path"], "api.py")
