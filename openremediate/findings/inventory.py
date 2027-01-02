@@ -3,12 +3,13 @@
 import ast
 import re
 import warnings
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from types import CodeType
 
 from openremediate.scope import is_python_source
 
+from .behavior_map import summarize
 from .context import blob_lines
 from .related import _is_test_path
 
@@ -52,6 +53,8 @@ class SourceInventory:
     def __init__(self, production):
         self.production = production
         self.files = {}
+        self.behavior = {}
+        self.excerpts = defaultdict(set)
 
     def read(self, repository, entry):
         path, mode, oid, size = entry
@@ -90,10 +93,36 @@ class SourceInventory:
             return None
         locations = mapped_lines(code) if row["role"] != "stub" else set()
         row.update(status="parsed", mapped_lines=len(locations), ranges=ranges(locations))
+        if row["role"] != "stub":
+            self.behavior[path] = summarize(path, tree, code)
         return lines, tree
 
+    def note_batch(self, chunks):
+        for chunk in chunks:
+            self.excerpts[chunk.path].update(item["line"] for item in chunk.excerpts if not item["truncated"])
+
     def report(self):
-        rows = self.files.values()
-        return {"files": self.files, "statuses": dict(Counter(r["status"] for r in rows)),
-                "roles": dict(Counter(r["role"] for r in rows)),
-                "mapped_lines": sum(r.get("mapped_lines", 0) for r in rows)}
+        """Keep full maps in memory. Saved reports must remain usable by proposal intake."""
+        files = {}
+        totals = Counter()
+        by_role = defaultdict(Counter)
+        for path, row in self.files.items():
+            public = files[path] = {k: v for k, v in row.items() if k not in {"ranges", "blob"}}
+            counts = Counter(mapped_lines=row.get("mapped_lines", 0))
+            if path in self.behavior:
+                mapping = self.behavior[path]
+                scopes = mapping["scopes"]
+                counts.update(scopes=len(scopes), imports=len(mapping["imports"]),
+                              branches=sum(len(s.get("branches", ())) for s in scopes),
+                              write_reads=sum(len(s.get("write_reads", ())) for s in scopes),
+                              exception_edges_omitted_scopes=sum("exception_edges_omitted" in s for s in scopes))
+                counts.update({kind + "_lines": len(lines) for kind, lines in mapping["sites"].items()})
+                seen = self.excerpts.get(path, set())
+                counts["excerpt_lines"] = sum(line in seen for start, end in row["ranges"]
+                                              for line in range(start, end + 1)) if seen else 0
+                public["excerpt_lines"] = counts["excerpt_lines"]
+            totals.update(counts)
+            by_role[row["role"]].update(counts)
+        return {"files": files, "statuses": dict(Counter(r["status"] for r in files.values())),
+                "roles": dict(Counter(r["role"] for r in files.values())),
+                "totals": dict(totals), "by_role": dict(by_role)}

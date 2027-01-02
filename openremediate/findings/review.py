@@ -1057,6 +1057,8 @@ class PythonReview:
             else:
                 truncated_paths.update(chunk.path for chunk in batch.values()
                                        if any(line["truncated"] for line in chunk.excerpts))
+                if assigned:
+                    source.inventory.note_batch(batch.values())
                 reviewed.extend(batch_locations(batch, batch=number))
         if assigned:
             spans = {(r["path"], r["start_line"], r["end_line"]) for r in reviewed}
