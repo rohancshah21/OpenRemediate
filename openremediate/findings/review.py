@@ -21,6 +21,7 @@ from .documented import COMPARE_EXAMPLE, EXAMPLE_FIELDS, DocumentedExamples
 from .evidence import check_evidence
 from .evidence_index import EvidenceIndex
 from .example_facts import literal_example_fact
+from .inventory import SourceInventory
 from .package_inventory import production_paths
 from .property_runner import discover_properties
 from .records import object_schema
@@ -216,12 +217,21 @@ class ReviewSource:
         candidates, decisions = {}, {}
         entries = list(self.repository.tree_blobs(self.revision))
         self.production = production_paths(self.repository, entries) if self.functional and focused else None
-        ordered = sorted((entry for entry in entries if is_python_source(entry[0])),
-                         key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
-        for path, mode, object_id, size in ordered:
-            if self.production is not None and path not in self.production and mode in {"100644", "100755"}:
-                self.skipped.append({"path": path, "reason": "outside_package"})
+        self.inventory = SourceInventory(self.production) if self.production is not None else None
+        ordered = sorted(entries, key=lambda e: (self.module_priority(e[0]), e[0].endswith(".pyi")))
+        for entry in ordered:
+            path, mode, object_id, size = entry
+            parsed = self.inventory.read(self.repository, entry) if self.inventory else None
+            if not is_python_source(path):
                 continue
+            if self.inventory:
+                if not parsed:
+                    reason = self.inventory.files[path]["status"]
+                    self.skipped.append({"path": path, "reason": reason})
+                    continue
+                if path not in self.production:
+                    self.skipped.append({"path": path, "reason": "outside_model_scope"})
+                    continue
             inspect = (focused and path.endswith(".py") and self.module_priority(path) < 2
                        and (limit is None or (indexed < MAX_INDEX_FILES and size <= remaining)))
             full = not inspect and (limit is None or len(candidates) >= limit)
@@ -232,12 +242,12 @@ class ReviewSource:
             if inspect:
                 indexed += 1
                 remaining -= size
-            lines = blob_lines(self.repository, object_id)
+            lines = parsed[0] if parsed else blob_lines(self.repository, object_id)
             if not lines:
                 self.skipped.append({"path": path, "reason": "non_text_module" if lines is None else "empty_module"})
                 continue
             probes = []
-            if inspect and (tree := _parse(lines)) is not None:
+            if inspect and (tree := parsed[1] if parsed else _parse(lines)) is not None:
                 if self.functional:
                     decisions[path] = sum(isinstance(n, (ast.If, ast.IfExp, ast.Match)) for n in ast.walk(tree))
                 probes = list(islice(chain(BehaviorProbe.from_tree(path, tree), Contract.from_tree(path, tree)), MAX_PROBES))
@@ -1076,6 +1086,7 @@ class PythonReview:
             report["coverage"].update(source.plan.coverage())
             report["behavior_evidence"] = source.examples.summary()
         if self.functional_only and focused:
+            report["inventory"] = source.inventory.report()
             production = {path for path in source.production if path.endswith(".py")}
             seen = {item["path"] for item in reviewed} & production
             report["coverage"].update(production_files=len(production), production_files_seen=len(seen))

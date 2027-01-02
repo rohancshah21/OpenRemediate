@@ -13,12 +13,12 @@ class GitRepository:
             **os.environ, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0",
         }
 
-    def run(self, *args, input_text=None):
+    def run(self, *args, input_text=None, errors='replace'):
         try:
             return subprocess.run(
                 ["git", *args], cwd=self.path, env=self.env, input=input_text,
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=self.timeout,
+                errors=errors, timeout=self.timeout, check=False,
             )
         except FileNotFoundError as error:
             raise ValueError("OpenRemediate requires Git on PATH.") from error
